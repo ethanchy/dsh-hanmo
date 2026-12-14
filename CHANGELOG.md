@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.10
+
+Supports DSH 0.3.0. DSH 0.3.0 checks a plugin's declared DSH range at startup and skipped this bundle ("plugin ... is incompatible with dsh 0.3.0-rc.1"), so the theme, sidebar and file preview disappeared. `engines.dsh` now also accepts `^0.3.0-rc.1`; nothing in the plugin changed, and it still runs on 0.2.x.
+
 ## 1.7.9
 
 Documentation only: the install section leads with `dsh plugin --profile web add dsh-hanmo`.

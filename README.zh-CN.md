@@ -26,7 +26,7 @@
 
 ## 环境要求
 
-- 带 Web 界面（`dsh web`）的 DSH `0.2.1-rc.x`，已在 `0.2.1-rc.5` 上测试。
+- 带 Web 界面（`dsh web`）的 DSH `0.2.1-rc.x` 或 `0.3.0-rc.x`，已在 `0.2.1-rc.5` 和 `0.3.0-rc.1` 上测试。
 - Chromium 内核浏览器（Chrome、Edge）。样式用到了 `color-mix()` 和 `backdrop-filter`。
 
 ## 安装

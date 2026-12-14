@@ -1,6 +1,6 @@
 {
   "name": "dsh-hanmo",
-  "version": "1.7.9",
+  "version": "1.7.10",
   "description": "Hanmo (翰墨): an appearance plugin for the DeepSeek Harness Web UI — glowing outlined sidebar tiles, a comet-trace New Session button, six VS Code colour themes plus sunset, sunrise, deep-sea, beach and afterglow sky themes, a 天色 (Daylight) theme that follows the real sky over your city, a time-of-day switch for every sky, a user wallpaper, and sky / wallpaper scope switches, registered with DSH's theme service, font and text-colour controls, and a highlighted main-panel file preview.",
   "type": "module",
   "license": "MIT",

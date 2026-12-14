@@ -26,7 +26,7 @@ Full 33-second film: [hanmo-daynight.mp4](https://github.com/xiaonerner0821/dsh-
 
 ## Requirements
 
-- DSH `0.2.1-rc.x` with the Web UI (`dsh web`). Tested on `0.2.1-rc.5`.
+- DSH `0.2.1-rc.x` or `0.3.0-rc.x` with the Web UI (`dsh web`). Tested on `0.2.1-rc.5` and `0.3.0-rc.1`.
 - A Chromium-based browser (Chrome, Edge). The styles use `color-mix()` and `backdrop-filter`.
 
 ## Install
