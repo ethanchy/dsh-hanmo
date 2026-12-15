@@ -2897,14 +2897,17 @@ ${SB} ${S} [class*="_logoRow"] { color: #f4f5ff; --dsw-alias-label-primary: #f4f
  * line with no edge of its own. Newer versions of the plugin read
  * --dms-sheet-fill / --dms-sheet-blur too; painting the sheet directly works
  * with or without them. */
+/* the tab itself paints nothing: the variables below are handed to the plugin, which paints the paper
+ * once across the sheet, the band between the feet and the two corners they turn out of (a paint of its
+ * own here would be a rectangle again, and a different tone would leave those corners mismatched) */
 ${MN} ${F} [class*="_centerCol"] .dms-tab[aria-selected="true"] {
+  --dms-sheet-fill: ${m(v.l2, dark ? 60 : 74)};
+  --dms-sheet-blur: blur(12px) saturate(1.25);
   background: transparent !important;
   -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
   box-shadow: none !important;
 }
 ${MN} ${F} [class*="_centerCol"] :is(.dms-surface-c, [data-dms-sheet]) {
-  background: linear-gradient(180deg, ${m(v.l2, dark ? 62 : 78)}, ${m(v.l1, dark ? 46 : 64)}) !important;
-  -webkit-backdrop-filter: blur(12px) saturate(1.25); backdrop-filter: blur(12px) saturate(1.25);
   box-shadow: inset .5px 0 0 ${m(v.text, dark ? 18 : 14)}, inset -.5px 0 0 ${m(v.text, dark ? 18 : 14)},
     inset 0 1px 0 ${m(v.accent, dark ? 42 : 30)},
     0 2px 10px -4px ${m(dark ? '#000000' : v.text, dark ? 45 : 14)};
