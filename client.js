@@ -2887,12 +2887,27 @@ ${SB} ${S} [class*="_logoRow"] { color: #f4f5ff; --dsw-alias-label-primary: #f4f
 /* dsh-multi-session tabs on the sky: the active tab was a solid page-colour
  * slab (bg-layer-1), a dark block over a lit sea. Make it a frosted pane of the
  * sky instead: a translucent lift of the panel tone, blurred, a hairline rim
- * and a lit top edge in the theme's accent, so it belongs to the water */
+ * and a lit top edge in the theme's accent, so it belongs to the water.
+ *
+ * It is painted on the tab's SHEET ([data-dms-sheet]), never on .dms-tab: that
+ * element is a plain rectangle, while the drawn tab is that rectangle plus two
+ * outward feet, so a background or an inset ring on it leaves a rectangle's
+ * bottom edge and bottom corners sticking out beside the feet. The rim is three
+ * sides only (top, left, right) for the same reason — the tab meets the floor
+ * line with no edge of its own. Newer versions of the plugin read
+ * --dms-sheet-fill / --dms-sheet-blur too; painting the sheet directly works
+ * with or without them. */
 ${MN} ${F} [class*="_centerCol"] .dms-tab[aria-selected="true"] {
+  background: transparent !important;
+  -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+${MN} ${F} [class*="_centerCol"] :is(.dms-surface-c, [data-dms-sheet]) {
   background: linear-gradient(180deg, ${m(v.l2, dark ? 62 : 78)}, ${m(v.l1, dark ? 46 : 64)}) !important;
   -webkit-backdrop-filter: blur(12px) saturate(1.25); backdrop-filter: blur(12px) saturate(1.25);
-  box-shadow: inset 0 0 0 .5px ${m(v.text, dark ? 18 : 14)}, inset 0 1px 0 ${m(v.accent, dark ? 42 : 30)},
-    0 2px 10px -4px ${m(dark ? '#000000' : v.text, dark ? 45 : 14)} !important;
+  box-shadow: inset .5px 0 0 ${m(v.text, dark ? 18 : 14)}, inset -.5px 0 0 ${m(v.text, dark ? 18 : 14)},
+    inset 0 1px 0 ${m(v.accent, dark ? 42 : 30)},
+    0 2px 10px -4px ${m(dark ? '#000000' : v.text, dark ? 45 : 14)};
 }
 ${MN} ${F} [class*="_centerCol"] .dms-tab:not([aria-selected="true"]):hover { background: ${m(v.l1, dark ? 30 : 46)}; }
 ${MN} ${F} [class*="_centerCol"] .dms-tab:not([aria-selected="true"]) { color: color-mix(in srgb, ${v.text} 82%, ${v.bg}); }
