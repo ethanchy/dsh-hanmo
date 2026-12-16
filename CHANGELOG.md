@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.11
+
+The active tab in dsh-multi-session is a rectangle plus two outward feet, so styling .dms-tab left a
+rectangle's bottom edge and bottom corners showing beside the feet. The frost and the rim now go on the
+tab's sheet ([data-dms-sheet]), with the tone and the blur handed to the plugin as --dms-sheet-fill /
+--dms-sheet-blur so every part of the drawn tab is painted from one value, and the rim is three sides
+only — the tab meets the floor line with no edge of its own. Works with older plugin versions too: the
+sheet is painted directly, it just loses the corner fill there.
+
 ## 1.7.10
 
 Supports DSH 0.3.0. DSH 0.3.0 checks a plugin's declared DSH range at startup and skipped this bundle ("plugin ... is incompatible with dsh 0.3.0-rc.1"), so the theme, sidebar and file preview disappeared. `engines.dsh` now also accepts `^0.3.0-rc.1`; nothing in the plugin changed, and it still runs on 0.2.x.
