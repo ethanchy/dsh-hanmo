@@ -1585,10 +1585,29 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
           if (!seen.has(el)) seen.set(el, ranges.some((r) => { try { return r.intersectsNode(el); } catch { return false; } }));
           return seen.get(el);
         };
+        // An overlay belonging to another part of the app (a menu, a popover, the tab strip's panels)
+        // can sit in a stacking context below this body-level layer, so its own background cannot hide
+        // the boxes; cut them out here instead. The overlay is the nearest positioned, painted ancestor
+        // of the hit-tested element (the panel itself, a sticky header, the composer card, ...).
+        const overlay = (el) => {
+          for (let e = el, d = 0; e && e !== document.body && e !== document.documentElement && d < 16; e = e.parentElement, d++) {
+            if (ranges.some((r) => { try { return e.contains(r.startContainer) || e.contains(r.endContainer); } catch { return false; } })) return null;
+            const cs = getComputedStyle(e);
+            const pos = cs.position;
+            if ((pos === 'fixed' || pos === 'absolute' || pos === 'sticky') && opaque(e, cs)) {
+              const r = e.getBoundingClientRect();
+              if (r.width > 4 && r.height > 4) return { l: r.left, t: r.top, r: r.right, b: r.bottom };
+            }
+          }
+          return null;
+        };
         for (let y = u.t + step / 2; y < u.b; y += step) {
           for (let x = u.l + step / 2; x < u.r; x += step) {
             const el = document.elementFromPoint(x, y);
-            if (!el || !frame.contains(el) || covered(el) || !paints(el, col)) continue;
+            if (!el || el === layer || layer.contains(el) || covered(el)) continue;
+            const ov = overlay(el);
+            if (ov) { out.push(ov); continue; }
+            if (!frame.contains(el) || !paints(el, col)) continue;
             // the outermost opaque ancestor that does not hold the selected
             // text itself (so a painted scroller around the messages never
             // counts as covering them)
@@ -1666,6 +1685,11 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
         childList: true, subtree: true, characterData: true, attributes: true,
         attributeFilter: ['class', 'style', 'hidden', 'open', 'aria-expanded'],
       });
+      // A popup from elsewhere in the app (the tab strip's panels, a menu) can mount above the selected
+      // text without touching the column; redraw so the boxes are cut out under it and come back after
+      // it closes. Only queue a single frame: this observer is on the whole body.
+      const bodyMo = new MutationObserver(queue);
+      bodyMo.observe(document.body, { childList: true, subtree: true });
       const ro = new ResizeObserver(burst);
       ro.observe(colEl);
       // collapse transitions can outlast the burst; their end is the moment
@@ -1679,6 +1703,7 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
         cancelAnimationFrame(raf);
         settle = 0;
         mo.disconnect();
+        bodyMo.disconnect();
         ro.disconnect();
         colEl.removeEventListener('transitionend', burst, true);
         colEl.removeEventListener('animationend', burst, true);

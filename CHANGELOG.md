@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.12
+
+The rounded selection boxes are painted on a body-level layer above the chat column, so an overlay from
+elsewhere in the app — a menu, a popover, the tab strip's panels — could show the selection highlight
+through its surface when that overlay sits in a lower stacking context. While a selection is active the
+boxes are now cut out under any positioned, painted overlay hit-tested over them (the tab list panel,
+sticky headers, the composer card), and the layer redraws when DOM nodes are added or removed anywhere
+so opening or closing a popup takes effect immediately.
+
 ## 1.7.11
 
 The active tab in dsh-multi-session is a rectangle plus two outward feet, so styling .dms-tab left a
