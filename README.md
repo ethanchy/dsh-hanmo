@@ -57,6 +57,10 @@ document.querySelector('[data-hanmo]').dataset.hanmo
 
 ## Optional fonts
 
+Open the appearance palette in the session header. Below the UI or monospace presets, enter installed font names and press Enter or click **Apply**. For example, use `Inter, Microsoft YaHei` for the UI and conversation or `Consolas, Sarasa Mono SC` for code and the terminal. Both `,` and `，` separate fallbacks in priority order. Choose the system default preset to clear the override.
+
+Each field remembers its last five applied lists locally as suggestions, without scanning system fonts. Switching themes can still select the theme's recommended fonts. The original DeepSeek Harness look hides Hanmo's font controls.
+
 Themes list their preferred fonts first and fall back to what is installed, so nothing breaks without them. For the intended look, install:
 
 | Theme | Fonts |

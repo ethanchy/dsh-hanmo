@@ -1794,7 +1794,29 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
         } catch { /* storage unavailable (private mode): nothing to carry over */ }
       }
     }
-    const sameFonts = (a, b) => String(a || '').replace(/["'\s]/g, '').toLowerCase() === String(b || '').replace(/["'\s]/g, '').toLowerCase();
+    // DSH returns quoted CSS lists. Keep the editable/remembered form readable,
+    // and also accept full-width commas from Chinese input methods.
+    const fontNames = (value) => String(value || '').split(/[,，]/)
+      .map((name) => name.replace(/["'\\<>\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean).join(', ');
+    const sameFonts = (a, b) => fontNames(a).toLowerCase() === fontNames(b).toLowerCase();
+    // Older versions of DSH use the bridge's CSS variable fallback directly.
+    // Quote names (including those starting with a digit), not generic families.
+    const genericFont = /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-serif|ui-sans-serif|ui-monospace|ui-rounded|emoji|math|fangsong|-apple-system|blinkmacsystemfont)$/i;
+    const fontStack = (names) => names ? names.split(', ').map((name) => genericFont.test(name) ? name : `"${name}"`).join(', ') : '';
+    const recentFontKey = (role) => `hanmo:recent-fonts:${role}`;
+    function recentFonts(role) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(recentFontKey(role)) || '[]');
+        return saved.filter((v) => typeof v === 'string' && v).slice(0, 5);
+      } catch { return []; }
+    }
+    function rememberFont(role, names, recent) {
+      // Suggestions are local to this device; DSH owns the active selection.
+      const next = [names, ...recent.filter((v) => !sameFonts(v, names))].slice(0, 5);
+      try { localStorage.setItem(recentFontKey(role), JSON.stringify(next)); } catch { /* optional history */ }
+      return next;
+    }
     const clamp = (role, px) => Math.min(SIZE[role][1], Math.max(SIZE[role][0], Math.round(px)));
 
     /* Main-panel ink. The default is a deep blue-slate rather than DSH's
@@ -3988,7 +4010,17 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
   background: none; cursor: pointer; color: var(--dsw-alias-label-primary); text-align: left; font-size: 13px; }
 .cm-ap-opt:hover { background: var(--ap-soft); }
 .cm-ap-opt[aria-checked="true"] { border-color: var(--ap-hot); box-shadow: var(--ap-glow); }
+.cm-ap-opt > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cm-ap-opt small { margin-left: auto; font-family: var(--dsw-font-family); font-size: 11px; color: var(--dsw-alias-label-tertiary); white-space: nowrap; }
+.cm-ap-custom { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 6px; margin-top: 5px; }
+.cm-ap-custom input, .cm-ap-custom button { min-width: 0; border: 1px solid var(--ap-edge); border-radius: 7px;
+  background: transparent; color: inherit; padding: 5px 8px; font: inherit; font-size: 12px; }
+.cm-ap-custom input::placeholder { color: var(--dsw-alias-label-secondary); }
+.cm-ap-custom button { cursor: pointer; background: var(--ap-soft); color: var(--ap-accent); }
+.cm-ap-custom button:disabled { cursor: default; background: none; color: var(--dsw-alias-label-tertiary); }
+.cm-ap-custom button:hover:not(:disabled), .cm-ap-custom input:focus { border-color: var(--ap-hot); }
+.cm-ap-custom small { grid-column: 1 / -1; color: var(--dsw-alias-label-secondary); font-size: 11px; }
+.cm-ap-custom small[role="alert"] { color: var(--dsw-alias-state-error-primary); }
 .cm-ap-size { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .cm-ap-size > span:first-child { flex: 1; color: var(--dsw-alias-label-secondary); }
 .cm-ap-size button { width: 26px; height: 24px; border-radius: 6px; border: 1px solid var(--ap-edge); background: none; cursor: pointer; color: inherit; font: 500 14px/1 var(--dsw-font-family); }
@@ -4224,7 +4256,51 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
         h('span', { className: 'cm-ap-time-ticks', 'aria-hidden': 'true' },
           h('span', null, '0'), h('span', null, '6'), h('span', null, '12'), h('span', null, '18'), h('span', null, '24'))));
     }
-    function AppearanceControls({ bridge, look, themes, wallpaper }) {
+    const fontCopy = {
+      zh: { text: '自定义界面字体', code: '自定义等宽字体', apply: '应用', applied: '已设置',
+        hint: '输入本机字体名，多个用逗号分隔', fallback: '未安装的字体会自动跳过',
+        clear: '要清除设置，请点上方的「系统默认」', error: '无法设置字体，请重试' },
+      en: { text: 'Custom UI font', code: 'Custom monospace font', apply: 'Apply', applied: 'Set',
+        hint: 'Separate installed font names with commas', fallback: 'Unavailable fonts are skipped',
+        clear: 'Choose the system default above to reset', error: 'Could not set the font. Try again.' },
+    };
+
+    function CustomFontInput({ bridge, roles, families, custom, t }) {
+      const role = roles[0];
+      const selected = families[role];
+      const id = React.useId();
+      const [recent, setRecent] = React.useState(() => recentFonts(role));
+      const [draft, setDraft] = React.useState(null);
+      const [failed, setFailed] = React.useState(false);
+      React.useEffect(() => { setDraft(null); setFailed(false); }, [selected]);
+      const value = draft ?? (custom ? fontNames(selected) : '');
+      const names = fontNames(value);
+      const applied = !!names && roles.every((r) => sameFonts(families[r], names));
+      const hint = failed ? 'error' : applied ? 'fallback' : !names && custom ? 'clear' : 'hint';
+      const apply = () => {
+        if (!names || applied) return;
+        try { bridge.setFamily(roles, bridge.canFamily ? names : fontStack(names)); }
+        catch { setFailed(true); return; }
+        setDraft(null);
+        setFailed(false);
+        setRecent(rememberFont(role, names, recent));
+      };
+      return h('div', { className: 'cm-ap-custom' },
+        h('input', {
+          type: 'text', value, list: recent.length ? id : undefined, maxLength: 200, spellCheck: false, autoComplete: 'off',
+          'aria-label': t(role), 'aria-describedby': `${id}-hint`, placeholder: t(role),
+          onChange: (e) => { setDraft(e.target.value); setFailed(false); },
+          onKeyDown: (e) => {
+            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) { e.stopPropagation(); return; }
+            if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); apply(); }
+          },
+        }),
+        h('datalist', { id }, recent.map((v) => h('option', { key: v, value: v }))),
+        h('button', { type: 'button', disabled: !names || applied, onClick: apply }, t(applied ? 'applied' : 'apply')),
+        h('small', { id: `${id}-hint`, role: failed ? 'alert' : 'status' }, t(hint)));
+    }
+
+    function AppearanceControls({ bridge, look, themes, wallpaper, fontText }) {
       const snap = React.useSyncExternalStore(bridge.subscribe, bridge.snapshot);
       const lk = React.useSyncExternalStore(look.subscribe, look.get);
       const ts = React.useSyncExternalStore(themes.subscribe, themes.get);
@@ -4269,12 +4345,14 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
       // checked entry, so the panel never claims the wrong font is active
       const fontList = (list, current, roles, label) => {
         const custom = current && !list.some((o) => sameFonts(current, o.value))
-          ? [{ id: 'custom', label: String(current).split(',')[0].replace(/["']/g, '').trim(), hint: '当前', value: current }] : [];
-        return h('div', { key: `fl-${label}`, className: 'cm-ap-list', role: 'radiogroup', 'aria-label': label },
-          [...list, ...custom].map((o) => radio(sameFonts(current, o.value), () => bridge.setFamily(roles, o.value), [
-            h('span', { key: 'l', style: o.value ? { fontFamily: `${o.value}, var(--dsw-font-family)` } : undefined }, o.label),
-            o.hint ? h('small', { key: 'h' }, o.hint) : null,
-          ], { key: o.id, className: 'cm-ap-opt' })));
+          ? [{ id: 'custom', label: fontNames(current), hint: '当前', value: current }] : [];
+        return h('div', { key: `fl-${label}` },
+          h('div', { className: 'cm-ap-list', role: 'radiogroup', 'aria-label': label },
+            [...list, ...custom].map((o) => radio(sameFonts(current, o.value), () => bridge.setFamily(roles, o.value), [
+              h('span', { key: 'l', title: o.label, style: o.value ? { fontFamily: `${o.value}, var(--dsw-font-family)` } : undefined }, o.label),
+              o.hint ? h('small', { key: 'h' }, o.hint) : null,
+            ], { key: o.id, className: 'cm-ap-opt' }))),
+          h(CustomFontInput, { bridge, roles, families: fam, custom: custom.length > 0, t: fontText }));
       };
 
       const sizeRow = (role, label) => {
@@ -6314,7 +6392,11 @@ body[data-cm-link-view] [data-sidebar-right-session][data-sidebar-right-open] [d
           name: 'settings.general.item', id: 'hanmo-color-theme', order: 10.5,
         }, SettingsThemeRow));
 
-        function HeaderAppearance() { return h(AppearanceControls, { bridge, look, themes, wallpaper }); }
+        const locale = ctx.get?.('locale');
+        const fontNS = 'dsh-hanmo.fonts';
+        if (locale) ctx.effect(() => locale.register(fontNS, fontCopy));
+        const fontText = locale ? locale.bind(fontNS) : (key) => fontCopy.zh[key];
+        function HeaderAppearance() { return h(AppearanceControls, { bridge, look, themes, wallpaper, fontText }); }
         ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
           name: 'conversation.session.header.utilities', id: 'hanmo-appearance', order: 1000,
           label: () => '外观与字体',
