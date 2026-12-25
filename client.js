@@ -1159,7 +1159,7 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
     function beamDuration(w, h, r = 8) { return Math.max(2000, beamPath(w, h, r).total / BEAM_SPEED * 1000); }
 
     function attach(root) {
-      root.setAttribute(ATTR, '1.7.9'); // value = plugin build, handy to confirm a reload took effect
+      root.setAttribute(ATTR, '1.7.13-dev.1'); // plugin build, handy to confirm a reload took effect
       const tracks = new Map(); // container -> { hl, row, s, v, at, raf, restore }
 
       function trackFor(box, kind) {
@@ -1842,16 +1842,121 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
       { id: 'teal', label: '深海青', hint: '', l: '#0a5361', d: '#9fe1eb' },
     ];
     const LOOK_KEY = 'hanmo:look';
-    const LOOK_DEFAULT = { ink: 'slate', sbAlpha: 100, mainAlpha: 100, wText: 400, wCode: 400, wUi: 400, uiSize: 0 };
+    const LOOK_DEFAULT = { ink: 'slate', sbAlpha: 100, mainAlpha: 100, wText: 400, wCode: 400, wUi: 400, uiSize: 0, byFont: {} };
     // interface (chrome) size offset in px against DSH's own sizes
     const UI_SIZE = [-2, 4];
     const uiSize = (v) => Math.min(UI_SIZE[1], Math.max(UI_SIZE[0], Math.round(Number(v) || 0)));
-    // main-panel font weights offered in the popover (CSS numeric weights)
-    const WEIGHTS = [[300, '细'], [400, '常规'], [500, '中等'], [600, '粗']];
-    const weight = (v) => (WEIGHTS.some(([w]) => w === Number(v)) ? Number(v) : 400);
+    // Font model: DSH retains real family names, never the page-only aliases.
+    const weight = (v) => Number.isInteger(Number(v)) && v >= 1 && v <= 1000 ? Number(v) : 400;
+    const fallbackFaces = [300, 400, 500, 600].map((w) => ({ weight: w }));
+    const fontKey = (s) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+    function indexFonts(families) {
+      const index = new Map();
+      // These two variable Latin subsets are embedded in the plugin itself.
+      for (const name of ['Inter', 'Geist Mono']) {
+        index.set(fontKey(name), { name, faces: [{ min: 100, max: 900, weight: 400 }] });
+      }
+      for (const f of families) index.set(fontKey(f.name), f);
+      for (const f of families) for (const alias of f.aliases) {
+        if (!index.has(fontKey(alias))) index.set(fontKey(alias), f);
+      }
+      // Only expand an abbreviated Maple Mono preference when unambiguous.
+      const maple = families.filter((f) => /^Maple Mono\s/i.test(f.name));
+      if (!index.has('maple mono') && maple.length === 1) index.set('maple mono', maple[0]);
+      return index;
+    }
+    function fontPlan(index, list) {
+      const names = fontNames(list).split(', ').filter(Boolean);
+      const choices = names.map((name) => index.get(fontKey(name)));
+      const family = choices.find(Boolean);
+      const css = names.map((name, i) => {
+        const f = choices[i];
+        return [f?.alias, f?.name, name].filter((v, j, a) => v && a.indexOf(v) === j).join(', ');
+      }).join(', ');
+      return { family, choices, key: fontKey(family?.name || names[0] || ''), stack: fontStack(fontNames(css)),
+        remap: choices.some((f, i) => f && (f.alias || fontKey(f.name) !== fontKey(names[i]))) };
+    }
+    function resolveWeight(state, role, plan) {
+      const preferred = weight(state.byFont?.[`${role}:${plan.key}`] ?? state[role]);
+      const faces = plan.family?.faces || fallbackFaces;
+      const axis = faces.find((f) => f.min && f.max);
+      if (axis) return Math.min(axis.max, Math.max(axis.min, preferred));
+      return faces.reduce((a, b) => Math.abs(b.weight - preferred) < Math.abs(a.weight - preferred) ? b : a).weight;
+    }
+
+    // Only the selected families register faces. URL sources are lazy: most
+    // systems need no binary reads, and a six-face CJK family is not preloaded.
+    function fontLibrary() {
+      const listeners = new Set();
+      const active = new Map();
+      let state = { index: indexFonts([]), families: [], status: 'loading', loaded: new Set(), failures: new Set() };
+      const notify = (patch) => {
+        state = { ...state, ...patch };
+        for (const fn of listeners) fn();
+      };
+      const detach = (family, records) => {
+        for (const face of records) document.fonts.delete(face);
+        active.delete(family);
+        const keys = family.faces.map((face) => `${family.alias}:${face.weight}`);
+        const loaded = new Set(state.loaded), failures = new Set(state.failures);
+        for (const key of keys) { loaded.delete(key); failures.delete(key); }
+        state = { ...state, loaded, failures };
+      };
+      const sync = (families) => {
+        const wanted = new Set();
+        for (const list of [families.text, families.code]) {
+          for (const name of fontNames(list).split(', ')) {
+            const family = state.index.get(fontKey(name));
+            if (family?.alias) wanted.add(family);
+          }
+        }
+        for (const [f, records] of active) if (!wanted.has(f)) detach(f, records);
+        for (const f of wanted) {
+          if (active.has(f)) continue;
+          const records = [];
+          active.set(f, records);
+          for (const face of f.faces) {
+            if (!face.id && !face.local?.length) continue;
+            const url = new URL('api/hanmo.fonts', document.baseURI);
+            if (face.id) url.searchParams.set('id', face.id);
+            // Do not silently treat a local() fallback as a verified mapping:
+            // for collisions only the distinct file identifies the true face.
+            const sources = face.id ? [`url(${JSON.stringify(url.href)})`] : face.local.map((s) => `local(${JSON.stringify(s)})`);
+            const key = `${f.alias}:${face.weight}`;
+            const settled = (field) => {
+              if (active.get(f) === records) notify({ [field]: new Set([...state[field], key]) });
+            };
+            try {
+              const ff = new FontFace(f.alias, sources.join(', '), { weight: String(face.weight), display: 'swap' });
+              records.push(ff);
+              ff.loaded.then(() => settled('loaded'), () => settled('failures'));
+              document.fonts.add(ff);
+            } catch { queueMicrotask(() => settled('failures')); }
+          }
+        }
+      };
+      return {
+        get: () => state,
+        subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+        sync,
+        start() {
+          const ac = new AbortController();
+          fetch('api/hanmo.fonts', { credentials: 'same-origin', headers: { 'x-hanmo-fonts': '1' }, signal: ac.signal })
+            .then((res) => res.ok ? res.json() : [])
+            .then((families) => {
+              if (ac.signal.aborted) return;
+              families.forEach((family, i) => {
+                if (family.faces.some((f) => f.id)) family.alias = `HanmoFace-${i}`;
+              });
+              notify({ families, index: indexFonts(families), status: families.length ? 'ready' : 'unavailable' });
+            }).catch(() => { if (!ac.signal.aborted) notify({ status: 'unavailable' }); });
+          return () => { ac.abort(); for (const [f, records] of active) detach(f, records); };
+        },
+      };
+    }
     const LOOK_VARS = ['--cm-ink-l', '--cm-ink-d', '--cm-sb-alpha', '--cm-main-alpha', '--cm-sb-blur', '--cm-main-blur', '--cm-w-text', '--cm-w-code', '--cm-w-ui', '--cm-ui-d'];
     /** Persisted look settings (ink, panel opacity, font weight) applied as <body> vars. */
-    function lookStore() {
+    function lookStore(bridge, library) {
       const listeners = new Set();
       const read = () => {
         try { return { ...LOOK_DEFAULT, ...JSON.parse(localStorage.getItem(LOOK_KEY) || '{}') }; } catch { return { ...LOOK_DEFAULT }; }
@@ -1860,9 +1965,21 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
       const pct = (v) => Math.min(100, Math.max(20, Math.round(Number(v) || 100)));
       const apply = () => {
         const b = document.body.style;
+        const families = bridge.snapshot().fontFamilies || {};
+        const index = library.get().index;
+        const text = fontPlan(index, families.text), code = fontPlan(index, families.code);
+        const off = document.body.hasAttribute(NATIVE_ATTR);
+        library.sync(off ? {} : families);
+        // Override the composite CSS variables only, so Settings, theme changes
+        // and disabling Hanmo all retain the user's original family strings.
+        for (const [role, plan] of [['text', text], ['code', code]]) {
+          const key = `--cm-font-${role}`;
+          if (off || !plan.remap) b.removeProperty(key);
+          else b.setProperty(key, `${plan.stack}, var(--dsh-font-family-${role}-default)`);
+        }
         // DeepSeek Harness theme: none of this plugin's own layers may show, so
         // every override this store writes is dropped while it is selected
-        if (document.body.hasAttribute(NATIVE_ATTR)) {
+        if (off) {
           document.body.removeAttribute('data-cm-ink');
           document.body.removeAttribute('data-cm-glass');
           document.body.removeAttribute('data-cm-weight');
@@ -1892,8 +2009,8 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
           document.body.removeAttribute('data-cm-glass');
           for (const k of ['--cm-sb-alpha', '--cm-main-alpha', '--cm-sb-blur', '--cm-main-blur']) b.removeProperty(k);
         }
-        const wt = weight(state.wText), wc = weight(state.wCode);
-        if (wt !== 400 || wc !== 400) {
+        const wt = resolveWeight(state, 'wText', text), wc = resolveWeight(state, 'wCode', code);
+        if (wt !== 400 || wc !== 400 || text.remap || code.remap) {
           document.body.setAttribute('data-cm-weight', '');
           b.setProperty('--cm-w-text', String(wt));
           b.setProperty('--cm-w-code', String(wc));
@@ -1902,8 +2019,8 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
           b.removeProperty('--cm-w-text');
           b.removeProperty('--cm-w-code');
         }
-        const wu = weight(state.wUi), us = uiSize(state.uiSize);
-        if (wu !== 400 || us !== 0) {
+        const wu = resolveWeight(state, 'wUi', text), us = uiSize(state.uiSize);
+        if (wu !== 400 || us !== 0 || state.byFont?.[`wUi:${text.key}`] != null) {
           document.body.setAttribute('data-cm-ui', '');
           b.setProperty('--cm-w-ui', String(wu));
           b.setProperty('--cm-ui-d', `${us}px`);
@@ -1924,7 +2041,7 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
           if ('wCode' in patch) state.wCode = weight(state.wCode);
           if ('wUi' in patch) state.wUi = weight(state.wUi);
           if ('uiSize' in patch) state.uiSize = uiSize(state.uiSize);
-          localStorage.setItem(LOOK_KEY, JSON.stringify(state));
+          try { localStorage.setItem(LOOK_KEY, JSON.stringify(state)); } catch { /* in-memory preferences */ }
           apply();
           for (const fn of listeners) fn();
         },
@@ -1940,6 +2057,8 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
         },
         apply,
         clear() {
+          document.body.style.removeProperty('--cm-font-text');
+          document.body.style.removeProperty('--cm-font-code');
           document.body.removeAttribute('data-cm-ink');
           document.body.removeAttribute('data-cm-glass');
           document.body.removeAttribute('data-cm-weight');
@@ -3920,6 +4039,11 @@ body[data-cm-wp]:not([data-hanmo-native]) ${F} [class*="_centerCol"] [class*="_u
       };
     }
     const AP_CSS = `
+/* Keep plugin aliases out of DSH's saved settings and the native theme. */
+body:not([data-hanmo-native]) {
+  --dsw-font-family: var(--cm-font-text, var(--dsh-font-family-text, var(--dsh-font-family-text-default)), var(--dsh-font-family-text-default));
+  --ds-font-family-code: var(--cm-font-code, var(--dsh-font-family-code, var(--dsh-font-family-code-default)), var(--dsh-font-family-code-default));
+}
 /* ---- dark palette: "deep-water slate" instead of near-black ----
  * The neutral ramp is lifted and tinted blue-grey, so every surface that
  * DSH draws from it (base, sidebar, cards, menus, code) moves together and
@@ -3980,7 +4104,6 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
 .cm-ap-seg button { border: 0; border-radius: 6px; padding: 5px 0; background: none; cursor: pointer; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; }
 .cm-ap-seg button[aria-checked="true"] { background: var(--ap-soft); color: var(--ap-accent); font-weight: 500; }
 .cm-ap-seg button:disabled { opacity: .4; cursor: not-allowed; }
-.cm-ap-seg-4 { grid-template-columns: repeat(4, 1fr); flex: 1; }
 .cm-ap-seg-2 { grid-template-columns: repeat(2, 1fr); margin-top: 8px; }
 .cm-ap-wp-row { display: flex; gap: 10px; align-items: stretch; }
 .cm-ap-wp-thumb { flex: none; width: 112px; height: 64px; border-radius: 8px; border: 1px solid var(--ap-edge); padding: 0; cursor: pointer;
@@ -4003,8 +4126,32 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
 .cm-ap-sky-win.cm-ap-wp-win > b { background: color-mix(in srgb, var(--sky-main) 30%, transparent); }
 .cm-ap-sky-win.cm-ap-wp-win[data-scope="main"] > u { background: var(--sky-sb); box-shadow: inset -1px 0 0 color-mix(in srgb, var(--sky-ink) 12%, transparent); }
 .cm-ap-sky-win.cm-ap-wp-win[data-scope="all"] > u { background: color-mix(in srgb, var(--sky-sb) 30%, transparent); }
-.cm-ap-weight { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-.cm-ap-weight > span { flex: none; width: 28px; color: var(--dsw-alias-label-secondary); }
+.cm-ap-weight { display: grid; gap: 6px; margin: 8px 0 12px; }
+.cm-ap-weight-head { display: flex; align-items: baseline; gap: 8px; }
+.cm-ap-weight-head b { flex: none; font-weight: 500; }
+.cm-ap-weight-head small { min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+  color: var(--dsw-alias-label-secondary); font-size: 11px; }
+.cm-ap-weight-head output { margin-left: auto; color: var(--ap-accent); font-variant-numeric: tabular-nums; }
+.cm-ap-weights { display: grid; gap: 4px; }
+.cm-ap-weights button, .cm-ap-browse, .cm-ap-results button { font: inherit; color: inherit; background: none;
+  cursor: pointer; border-radius: 6px; border: 1px solid transparent; }
+.cm-ap-weights button { display: grid; gap: 1px; justify-items: center; min-width: 0; padding: 3px 1px;
+  border-color: var(--ap-edge); font-size: 12px; font-family: system-ui, sans-serif; }
+.cm-ap-weights small { font-size: 10px; font-weight: 400; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); }
+.cm-ap-weights button[aria-checked="true"] { background: var(--ap-soft); border-color: var(--ap-hot); box-shadow: var(--ap-glow); }
+.cm-ap-weights button:hover, .cm-ap-results button:hover, .cm-ap-browse:hover { background: var(--ap-soft); }
+.cm-ap-axis { display: flex; gap: 7px; align-items: center; font-size: 11px; }
+.cm-ap-axis input { min-width: 0; flex: 1; accent-color: var(--ap-accent); }
+.cm-ap-sample { padding: 6px 8px; border-radius: 6px; background: var(--ap-soft); color: var(--dsw-alias-label-primary);
+  font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
+.cm-ap-browse { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 4px 7px;
+  margin-top: 4px; font-size: 12px; color: var(--ap-accent); }
+.cm-ap-search { box-sizing: border-box; width: 100%; background: none; color: inherit; font: inherit;
+  border: 1px solid var(--ap-edge); border-radius: 6px; padding: 5px 8px; margin: 4px 0; }
+.cm-ap-results { display: grid; grid-template-columns: minmax(0,1fr); max-height: 160px; overflow: auto; overscroll-behavior: contain; }
+.cm-ap-results button { text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 5px 7px; }
+.cm-ap-results small { margin-left: 6px; color: var(--dsw-alias-label-secondary); }
+.cm-ap-font-note { display: block; margin: 4px 0; font-size: 11px; color: var(--dsw-alias-label-secondary); }
 .cm-ap-list { display: flex; flex-direction: column; gap: 2px; }
 .cm-ap-opt { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 5px 8px; border-radius: 7px; border: 1px solid transparent;
   background: none; cursor: pointer; color: var(--dsw-alias-label-primary); text-align: left; font-size: 13px; }
@@ -4259,13 +4406,58 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
     const fontCopy = {
       zh: { text: '自定义界面字体', code: '自定义等宽字体', apply: '应用', applied: '已设置',
         hint: '输入本机字体名，多个用逗号分隔', fallback: '未安装的字体会自动跳过',
+        browse: '选择系统字体', search: '搜索字体家族，选中后可调字重', noMatches: '没有匹配项，仍可手动输入',
+        exact: '独立字形已载入',
+        loading: '正在读取本机字体…', unavailable: '未获取到本机字体，可手动输入',
+        fallbackWeight: '通用档位', axis: '可变字重', sample: '春江潮水连海平',
+        wText: '正文字重', wUi: '界面字重', wCode: '代码字重', loadError: '部分字形未能载入，已回退到系统字体',
+        thin: '极细', extraLight: '特细', light: '细体', regular: '常规', medium: '中等', semiBold: '半粗',
+        bold: '粗体', extraBold: '加粗', heavy: '特粗',
         clear: '要清除设置，请点上方的「系统默认」', error: '无法设置字体，请重试' },
       en: { text: 'Custom UI font', code: 'Custom monospace font', apply: 'Apply', applied: 'Set',
         hint: 'Separate installed font names with commas', fallback: 'Unavailable fonts are skipped',
+        browse: 'Choose system font', search: 'Search font families', noMatches: 'No match. You can still type a name.',
+        exact: 'Exact face loaded',
+        loading: 'Reading local fonts…', unavailable: 'Local list unavailable. Type a font name instead.',
+        fallbackWeight: 'Standard weights', axis: 'Variable weight', sample: '春江潮水连海平',
+        wText: 'Body', wUi: 'Interface', wCode: 'Code', loadError: 'Some faces failed to load. Using system fallback.',
+        thin: 'Thin', extraLight: 'XLight', light: 'Light', regular: 'Regular', medium: 'Medium', semiBold: 'Semi',
+        bold: 'Bold', extraBold: 'XBold', heavy: 'Heavy',
         clear: 'Choose the system default above to reset', error: 'Could not set the font. Try again.' },
     };
 
-    function CustomFontInput({ bridge, roles, families, custom, t }) {
+    function FontPicker({ catalog, choose, t }) {
+      const [open, setOpen] = React.useState(false);
+      const [query, setQuery] = React.useState('');
+      const toggle = React.useRef(null);
+      const close = () => { setOpen(false); setQuery(''); toggle.current?.focus(); };
+      if (!catalog.families.length) return h('small', { className: 'cm-ap-font-note' }, t(catalog.status));
+      const q = fontKey(query);
+      const matches = open && catalog.families.filter((f) => [f.name, ...f.aliases].some((s) => fontKey(s).includes(q)));
+      return h('div', { onKeyDown: (e) => {
+        if (!open || e.key !== 'Escape') return;
+        e.stopPropagation();
+        if (!e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) close();
+      } },
+      h('button', { ref: toggle, type: 'button', className: 'cm-ap-browse', 'aria-expanded': open,
+        onClick: () => open ? close() : setOpen(true) },
+      `${t('browse')} · ${catalog.families.length}`, h('span', { 'aria-hidden': true }, open ? '▴' : '▾')),
+      open && h(React.Fragment, null,
+        h('input', { className: 'cm-ap-search', type: 'search', value: query, placeholder: t('search'), 'aria-label': t('search'),
+          autoFocus: true, spellCheck: false, autoComplete: 'off', onChange: (e) => setQuery(e.target.value),
+          onKeyDown: (e) => {
+            if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+            e.preventDefault(); e.stopPropagation();
+            if (matches.length === 1) { choose(matches[0].name); close(); }
+          } }),
+        h('div', { className: 'cm-ap-results' }, matches.length ? matches.map((f) => {
+          const zh = f.aliases.find((s) => /[\u3400-\u9fff]/.test(s));
+          return h('button', { key: f.name, type: 'button', title: f.name, onClick: () => { choose(f.name); close(); } },
+            f.name, zh && h('small', null, zh));
+        }) : h('small', { className: 'cm-ap-font-note', role: 'status' }, t('noMatches')))));
+    }
+
+    function CustomFontInput({ bridge, roles, families, custom, t, catalog }) {
       const role = roles[0];
       const selected = families[role];
       const id = React.useId();
@@ -4277,32 +4469,68 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
       const names = fontNames(value);
       const applied = !!names && roles.every((r) => sameFonts(families[r], names));
       const hint = failed ? 'error' : applied ? 'fallback' : !names && custom ? 'clear' : 'hint';
-      const apply = () => {
-        if (!names || applied) return;
-        try { bridge.setFamily(roles, bridge.canFamily ? names : fontStack(names)); }
+      const apply = (input) => {
+        const next = fontNames(input);
+        if (!next) return;
+        try { bridge.setFamily(roles, bridge.canFamily ? next : fontStack(next)); }
         catch { setFailed(true); return; }
         setDraft(null);
         setFailed(false);
-        setRecent(rememberFont(role, names, recent));
+        setRecent(rememberFont(role, next, recent));
       };
-      return h('div', { className: 'cm-ap-custom' },
+      return h(React.Fragment, null, h('div', { className: 'cm-ap-custom' },
         h('input', {
           type: 'text', value, list: recent.length ? id : undefined, maxLength: 200, spellCheck: false, autoComplete: 'off',
           'aria-label': t(role), 'aria-describedby': `${id}-hint`, placeholder: t(role),
           onChange: (e) => { setDraft(e.target.value); setFailed(false); },
           onKeyDown: (e) => {
             if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) { e.stopPropagation(); return; }
-            if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); apply(); }
+            if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (!applied) apply(names); }
           },
         }),
         h('datalist', { id }, recent.map((v) => h('option', { key: v, value: v }))),
-        h('button', { type: 'button', disabled: !names || applied, onClick: apply }, t(applied ? 'applied' : 'apply')),
-        h('small', { id: `${id}-hint`, role: failed ? 'alert' : 'status' }, t(hint)));
+        h('button', { type: 'button', disabled: !names || applied, onClick: () => apply(names) }, t(applied ? 'applied' : 'apply')),
+        h('small', { id: `${id}-hint`, role: failed ? 'alert' : 'status' }, t(hint))),
+      h(FontPicker, { catalog, choose: apply, t }));
     }
 
-    function AppearanceControls({ bridge, look, themes, wallpaper, fontText }) {
+    const weightLabels = ['thin', 'extraLight', 'light', 'regular', 'medium', 'semiBold', 'bold', 'extraBold', 'heavy'];
+    function weightLabel(face, t) {
+      const style = face.style?.replace(/[\s_-]/g, '').toLowerCase();
+      const named = weightLabels.find((key) => key.toLowerCase() === style);
+      return t(named || weightLabels[Math.min(8, Math.max(0, Math.round(face.weight / 100) - 1))]);
+    }
+    function FontWeightControl({ role, plan, look, prefs, t, catalog }) {
+      const w = resolveWeight(prefs, role, plan);
+      const family = plan.family;
+      const faces = family?.faces || fallbackFaces;
+      const axis = faces.find((f) => f.min && f.max);
+      const choose = (value) => look.set({ byFont: { ...look.get().byFont, [`${role}:${plan.key}`]: weight(value) } });
+      const title = t(role);
+      const columns = faces.length === 6 ? 3 : Math.min(4, faces.length);
+      const exact = family?.alias && catalog.loaded.has(`${family.alias}:${w}`);
+      const failed = plan.choices.some((f) => f?.alias && f.faces.some((face) => catalog.failures.has(`${f.alias}:${face.weight}`)));
+      return h('div', { className: 'cm-ap-weight' },
+        h('div', { className: 'cm-ap-weight-head' }, h('b', null, title),
+          h('small', { title: family?.name }, family?.name || t('fallbackWeight')), h('output', null, String(w))),
+        axis ? h('label', { className: 'cm-ap-axis' }, axis.min,
+          h('input', { type: 'range', min: axis.min, max: axis.max, step: 1, value: w, 'aria-label': `${title} · ${t('axis')}`,
+            onChange: (e) => choose(Number(e.target.value)) }), axis.max)
+          : h('div', { className: 'cm-ap-weights', role: 'radiogroup', 'aria-label': title,
+            style: { gridTemplateColumns: `repeat(${columns}, minmax(0,1fr))` } },
+          faces.map((face) => h('button', { type: 'button', key: face.weight, role: 'radio', 'aria-checked': face.weight === w,
+            title: `${face.style || weightLabel(face, t)} · ${face.weight}`, onClick: () => choose(face.weight) },
+          weightLabel(face, t), h('small', null, face.weight)))),
+        h('div', { className: 'cm-ap-sample', style: { fontWeight: w, fontFamily: role === 'wCode' ? 'var(--ds-font-family-code)' : 'var(--dsw-font-family)' } },
+          t('sample'), ' · Aa 0123'),
+        failed ? h('small', { className: 'cm-ap-wp-err', role: 'alert' }, t('loadError'))
+          : exact ? h('small', { className: 'cm-ap-font-note' }, `${t('exact')} · ${faces.find((f) => f.weight === w)?.style}`) : null);
+    }
+
+    function AppearanceControls({ bridge, look, themes, wallpaper, fontText, library }) {
       const snap = React.useSyncExternalStore(bridge.subscribe, bridge.snapshot);
       const lk = React.useSyncExternalStore(look.subscribe, look.get);
+      const catalog = React.useSyncExternalStore(library.subscribe, library.get);
       const ts = React.useSyncExternalStore(themes.subscribe, themes.get);
       const [open, setOpen] = React.useState(false);
       const [pos, setPos] = React.useState(null);
@@ -4349,10 +4577,12 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
         return h('div', { key: `fl-${label}` },
           h('div', { className: 'cm-ap-list', role: 'radiogroup', 'aria-label': label },
             [...list, ...custom].map((o) => radio(sameFonts(current, o.value), () => bridge.setFamily(roles, o.value), [
-              h('span', { key: 'l', title: o.label, style: o.value ? { fontFamily: `${o.value}, var(--dsw-font-family)` } : undefined }, o.label),
+              h('span', { key: 'l', title: o.label, style: o.value ? { fontFamily: o.id === 'custom'
+                ? (roles[0] === 'code' ? 'var(--ds-font-family-code)' : 'var(--dsw-font-family)')
+                : `${o.value}, var(--dsw-font-family)` } : undefined }, o.label),
               o.hint ? h('small', { key: 'h' }, o.hint) : null,
             ], { key: o.id, className: 'cm-ap-opt' }))),
-          h(CustomFontInput, { bridge, roles, families: fam, custom: custom.length > 0, t: fontText }));
+          h(CustomFontInput, { bridge, roles, families: fam, custom: custom.length > 0, t: fontText, catalog }));
       };
 
       const sizeRow = (role, label) => {
@@ -4365,13 +4595,8 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
           h('button', { type: 'button', 'aria-label': `${label}增大`, disabled: v >= max, onClick: () => bridge.setSize(role, v + 1) }, '+'));
       };
 
-      // label + four-way segmented control; each option previews its own weight
-      const weightRow = (key, label) => h('div', { className: 'cm-ap-weight' },
-        h('span', null, label),
-        h('div', { className: 'cm-ap-seg cm-ap-seg-4', role: 'radiogroup', 'aria-label': `${label}粗细` },
-          WEIGHTS.map(([w, name]) => radio(weight(lk[key]) === w, () => look.set({ [key]: w }), name, {
-            key: w, title: `${name}（${w}）`, style: { fontWeight: w },
-          }))));
+      const weightRow = (role) => h(FontWeightControl, { key: role, role, prefs: lk, look, t: fontText, catalog,
+        plan: fontPlan(catalog.index, role === 'wCode' ? fam.code : fam.text) });
 
       const rangeRow = (key, label) => h('label', { className: 'cm-ap-range' },
         h('span', null, label),
@@ -4424,12 +4649,12 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
         ] : [
           h('p', { key: 's1', className: 'cm-ap-sec' }, '界面字体'),
           fontList(TEXT_FONTS, fam.text, ['text'], '界面字体'),
+          weightRow('wText'), weightRow('wUi'),
           h('p', { key: 's2', className: 'cm-ap-sec' }, '等宽字体'),
           fontList(MONO_FONTS, fam.code, ['code', 'terminal'], '等宽字体'),
+          weightRow('wCode'),
           h('p', { key: 's3', className: 'cm-ap-sec' }, '字号'),
           h('div', { key: 'sz' }, sizeRow('text', '正文'), sizeRow('code', '代码')),
-          h('p', { key: 's4', className: 'cm-ap-sec' }, '主面板字重'),
-          h('div', { key: 'wt' }, weightRow('wText', '正文'), weightRow('wCode', '代码')),
           // the interface font family is the 界面字体 above (DSH's text role
           // already reaches the whole app); size and weight are separate
           h('p', { key: 's4u', className: 'cm-ap-sec', title: '左侧侧边栏、输入框里的权限与模型选项、顶部「对话」「轨迹」标签等' }, '界面文字（侧边栏、标签页、输入框选项）'),
@@ -4438,8 +4663,7 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
               h('span', null, '字号'),
               h('button', { type: 'button', 'aria-label': '界面字号减小', disabled: lk.uiSize <= UI_SIZE[0], onClick: () => look.set({ uiSize: lk.uiSize - 1 }) }, '−'),
               h('output', { 'aria-live': 'polite', title: '相对 DSH 默认字号' }, lk.uiSize > 0 ? `+${lk.uiSize}px` : lk.uiSize < 0 ? `${lk.uiSize}px` : '默认'),
-              h('button', { type: 'button', 'aria-label': '界面字号增大', disabled: lk.uiSize >= UI_SIZE[1], onClick: () => look.set({ uiSize: lk.uiSize + 1 }) }, '+')),
-            weightRow('wUi', '字重')),
+              h('button', { type: 'button', 'aria-label': '界面字号增大', disabled: lk.uiSize >= UI_SIZE[1], onClick: () => look.set({ uiSize: lk.uiSize + 1 }) }, '+'))),
           h('p', { key: 's5', className: 'cm-ap-sec' }, '主面板文字颜色'),
           inkList,
           h('p', { key: 's5s', className: 'cm-ap-sec', title: '把主题配色画成一片日落天空的渐变；每套主题分别记住自己的选择' }, '渐变天空'),
@@ -6311,8 +6535,14 @@ body[data-cm-link-view] [data-sidebar-right-session][data-sidebar-right-open] [d
         bridge.applyFallback();
 
         // ink + panel opacity: applied now, cleared when the plugin unloads
-        const look = lookStore();
-        ctx.effect(() => { look.apply(); return () => look.clear(); });
+        const library = fontLibrary();
+        const look = lookStore(bridge, library);
+        ctx.effect(() => {
+          const stop = library.start();
+          const subscriptions = [bridge.subscribe(look.apply), library.subscribe(look.apply), native.subscribe(look.apply)];
+          look.apply();
+          return () => { for (const off of subscriptions) off(); stop(); look.clear(); };
+        });
 
         // colour theme (Han by default): restored now, removed on unload
         const themes = themeStore(bridge, look);
@@ -6396,7 +6626,7 @@ body[data-cm-link-view] [data-sidebar-right-session][data-sidebar-right-open] [d
         const fontNS = 'dsh-hanmo.fonts';
         if (locale) ctx.effect(() => locale.register(fontNS, fontCopy));
         const fontText = locale ? locale.bind(fontNS) : (key) => fontCopy.zh[key];
-        function HeaderAppearance() { return h(AppearanceControls, { bridge, look, themes, wallpaper, fontText }); }
+        function HeaderAppearance() { return h(AppearanceControls, { bridge, look, themes, wallpaper, fontText, library }); }
         ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
           name: 'conversation.session.header.utilities', id: 'hanmo-appearance', order: 1000,
           label: () => '外观与字体',

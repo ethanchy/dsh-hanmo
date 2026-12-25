@@ -1,7 +1,6 @@
 /**
  * Host half of Hanmo. The Client module (client.js) does almost all the work in
- * the browser; this half adds the one thing the browser cannot do itself: edit
- * a file in the main-panel file preview and save it back.
+ * the browser; this half provides file editing and local Windows font metadata.
  *
  * DSH's own `workspaceFiles` Remote namespace is read-only by design (and its
  * paged read drops the file's own line endings), so editing goes through one
@@ -29,6 +28,10 @@
  *   agent changed meanwhile is refused with 409 instead of being overwritten;
  * - the file's line-ending style and UTF-8 BOM are kept on save.
  */
+
+import { randomUUID } from 'node:crypto';
+import { open } from 'node:fs/promises';
+import { scanFonts } from './font-catalog.js';
 
 const ROUTE = '/api/hanmo.edit';
 const SOFT_BYTES = 4 * 1024 * 1024;
@@ -136,10 +139,78 @@ async function handleWrite(ctx, request) {
   }
 }
 
-/** Host services the edit route needs; the route lives as long as the plugin. */
+// The connection grants exact routes to authenticated owners only. Keep this
+// one local as well: never enumerate a remote server's fonts for a web client.
+// Only ambiguous, single-face fonts get a URL. Paths never cross the API.
+async function fontIndex() {
+  const files = new Map();
+  const families = (await scanFonts()).map(({ name, aliases, faces }) => ({
+    name, aliases, faces: faces.map((face) => {
+      const { weight, style, min, max } = face;
+      const info = { weight, style, min, max };
+      if (faces.some((f) => f.collision)) info.local = face.local;
+      if (face.collision && face.file && face.size <= HARD_BYTES) {
+        info.id = randomUUID();
+        files.set(info.id, face);
+      }
+      return info;
+    }),
+  }));
+  return { files, families };
+}
+
+async function fontBytes(face, signal) {
+  const handle = await open(face.file, 'r');
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile() || String(stat.ino) !== face.ino || String(stat.dev) !== face.dev
+        || Number(stat.size) !== face.size || Number(stat.mtimeMs) !== face.mtimeMs) return new Response(null, { status: 409 });
+    const data = Buffer.alloc(face.size);
+    let pos = 0;
+    while (pos < data.length) {
+      signal.throwIfAborted();
+      const { bytesRead } = await handle.read(data, pos, data.length - pos, pos);
+      if (!bytesRead) throw new Error('Incomplete font');
+      pos += bytesRead;
+    }
+    return new Response(data, { headers: {
+      'content-type': /\.otf$/i.test(face.file) ? 'font/otf' : 'font/ttf',
+      'cache-control': 'private, no-store', 'cross-origin-resource-policy': 'same-origin', 'x-content-type-options': 'nosniff',
+    } });
+  } finally { await handle.close(); }
+}
+
+function localFonts() {
+  let catalog;
+  return async (request) => {
+    const h = request.headers;
+    const id = new URL(request.url).searchParams.get('id');
+    // Desktop validates dsh-app://app and strips Sec-Fetch-Site before relaying.
+    // It may also omit Fetch Metadata for native font requests. In either case
+    // binary reads require a per-activation UUID from the guarded list request.
+    if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(h.get('host') || '')
+        || (h.has('sec-fetch-site') && h.get('sec-fetch-site') !== 'same-origin')
+        || (id !== null ? (h.has('sec-fetch-dest') && h.get('sec-fetch-dest') !== 'font') : h.get('x-hanmo-fonts') !== '1')) {
+      return new Response(null, { status: 403 });
+    }
+    try {
+      // A fresh plugin activation owns one catalog and its opaque identifiers.
+      if (id !== null && !catalog) return new Response(null, { status: 404 });
+      const { families, files } = await (catalog ??= fontIndex().catch((e) => { catalog = null; throw e; }));
+      if (id === null) return json(200, families);
+      const face = files.get(id);
+      return face ? await fontBytes(face, request.signal) : new Response(null, { status: 404 });
+    } catch { return new Response(null, { status: request.signal.aborted ? 499 : 503 }); }
+  };
+}
+
+/** All routes live only as long as the plugin. */
 export const inject = ['connection', 'fs', 'sessions', 'sandboxPolicy'];
 
 export function apply(ctx) {
+  if (process.platform === 'win32' && !ctx.connection.allowsRemoteAuthorities) {
+    ctx.connection.fetch.register({ path: '/api/hanmo.fonts', methods: ['GET'], requestBody: 'buffered', fetch: localFonts() });
+  }
   ctx.connection.fetch.register({
     path: ROUTE,
     methods: ['GET', 'POST'],

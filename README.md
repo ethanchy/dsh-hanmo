@@ -59,7 +59,11 @@ document.querySelector('[data-hanmo]').dataset.hanmo
 
 Open the appearance palette in the session header. Below the UI or monospace presets, enter installed font names and press Enter or click **Apply**. For example, use `Inter, Microsoft YaHei` for the UI and conversation or `Consolas, Sarasa Mono SC` for code and the terminal. Both `,` and `，` separate fallbacks in priority order. Choose the system default preset to clear the override.
 
-Each field remembers its last five applied lists locally as suggestions, without scanning system fonts. Switching themes can still select the theme's recommended fonts. The original DeepSeek Harness look hides Hanmo's font controls.
+Or click **Choose system font**, search by English or Chinese family name and select a result. Each field remembers its last five applied lists locally. Switching themes can still select the theme's recommended fonts. The original DeepSeek Harness look hides Hanmo's font controls.
+
+- Body, interface and code weights are remembered separately per family, with bilingual previews. Choices follow the first recognized family in the stack, including a `wght` slider for variable fonts. Unknown families retain the standard weights. Reset clears weight preferences.
+- Put `PingFang SC` first to see its faces. For distinct styles with conflicting numeric metadata, Hanmo maps standalone faces by style; **Exact face loaded** confirms a successful load. Code can resolve `Maple Mono` to a single installed variant. Select the full name (e.g. `Maple Mono Normal NF CN`) for the terminal, which uses DSH's saved name and its own weights.
+- Local Windows hosts read TTF/OTF/TTC/OTC metadata from the two standard font directories and list recognized normal-width upright faces. Only standalone files with conflicting weights (up to 32 MiB) load on demand locally. No system fonts are modified, uploaded or distributed. Restart DSH after installing new fonts. Manual input remains available on other platforms and remote deployments.
 
 Themes list their preferred fonts first and fall back to what is installed, so nothing breaks without them. For the intended look, install:
 
