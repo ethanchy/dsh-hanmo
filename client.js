@@ -1159,7 +1159,7 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
     function beamDuration(w, h, r = 8) { return Math.max(2000, beamPath(w, h, r).total / BEAM_SPEED * 1000); }
 
     function attach(root) {
-      root.setAttribute(ATTR, '1.7.13-dev.1'); // plugin build, handy to confirm a reload took effect
+      root.setAttribute(ATTR, '1.7.13-dev.2'); // plugin build, handy to confirm a reload took effect
       const tracks = new Map(); // container -> { hl, row, s, v, at, raf, restore }
 
       function trackFor(box, kind) {
@@ -1841,6 +1841,77 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
       { id: 'forest', label: '松针绿', hint: '', l: '#1d5634', d: '#a6e0b6' },
       { id: 'teal', label: '深海青', hint: '', l: '#0a5361', d: '#9fe1eb' },
     ];
+    // Main conversation width. Keep the user's DSH handle preference untouched;
+    // like Widthkeeper, the pinned axis belongs to the plugin, not the dock.
+    const WIDTH_KEY = 'hanmo:conversation-width';
+    const WIDTH_DEFAULT = { fixed: true, px: 1000, dock: true };
+    const MAIN_CHAT = '[data-conversation-content]:not([data-sidebar-chat] *):not([data-conversation-variant="embedded"]):not([data-conversation-variant="embedded"] *)';
+    const widthLimit = (column, viewport) => column > 0
+      ? Math.max(1, Math.min(Math.max(640, Math.round(column) - 176), Math.round((viewport || column) - 64))) : 2000;
+    const boundedWidth = (px, max) => Math.min(max, Math.max(640, Math.round(px)));
+    const exactWidth = (text, max) => /^\d{1,6}$/.test(text.trim()) && max > 640 ? boundedWidth(Number(text), max) : null;
+    const sliderWidth = (px, max) => px >= max ? max : boundedWidth(Math.round(px / 10) * 10, max);
+    function widthStep(position, max, key) {
+      const sign = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[key];
+      if (!sign || max <= 640) return null;
+      const step = sign > 0 ? Math.floor(position / 10) + 1 : Math.ceil(position / 10) - 1;
+      return boundedWidth(step * 10, max);
+    }
+    function widthPrefs(raw) {
+      const px = Number(raw?.px);
+      return { fixed: raw?.fixed !== false, dock: raw?.dock !== false,
+        px: Number.isFinite(px) && px > 0 ? Math.max(200, Math.min(Number.MAX_SAFE_INTEGER, Math.round(px))) : WIDTH_DEFAULT.px };
+    }
+    function readWidth() {
+      try {
+        const saved = localStorage.getItem(WIDTH_KEY);
+        if (saved !== null) return widthPrefs(JSON.parse(saved));
+        // One-way import. Never mutate the independent plugin's storage.
+        return widthPrefs({ px: localStorage.getItem('dsh.widthkeeper.value'),
+          fixed: localStorage.getItem('dsh.widthkeeper.enabled') !== '0',
+          dock: localStorage.getItem('dsh.widthkeeper.dockVisible') !== '0' });
+      } catch { return { ...WIDTH_DEFAULT }; }
+    }
+    function widthCss({ fixed, px }) {
+      if (!fixed) return '';
+      // The registered resolved variable is a <length>: percentages invalidate
+      // it. The transcript and composer already fit themselves to narrow panes.
+      const target = `html ${MAIN_CHAT}`;
+      return `${target}{--dsh-chat-content-width-resolved:${px}px;--dsh-chat-content-width:${px}px}`
+        + `${target} > [data-width-handle]{display:none}`;
+    }
+    function widthStore() {
+      let state = readWidth();
+      const listeners = new Set();
+      const save = () => { try { localStorage.setItem(WIDTH_KEY, JSON.stringify(state)); } catch { /* memory only */ } };
+      const update = (patch, persist = true) => {
+        const next = widthPrefs({ ...state, ...patch });
+        if (state.fixed === next.fixed && state.px === next.px && state.dock === next.dock) return;
+        state = next;
+        if (persist) save();
+        for (const fn of listeners) fn();
+      };
+      return {
+        get: () => state, update,
+        subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+        start() {
+          const style = document.createElement('style');
+          style.dataset.plugin = 'dsh-hanmo:width';
+          const paint = () => {
+            const css = widthCss(state);
+            if (style.textContent !== css) style.textContent = css;
+          };
+          const changed = (e) => { if (e.key === WIDTH_KEY && e.storageArea === localStorage) update(readWidth(), false); };
+          paint();
+          document.head.append(style);
+          save();
+          listeners.add(paint);
+          window.addEventListener('storage', changed);
+          return () => { window.removeEventListener('storage', changed); listeners.delete(paint); style.remove(); };
+        },
+      };
+    }
+
     const LOOK_KEY = 'hanmo:look';
     const LOOK_DEFAULT = { ink: 'slate', sbAlpha: 100, mainAlpha: 100, wText: 400, wCode: 400, wUi: 400, uiSize: 0, byFont: {} };
     // interface (chrome) size offset in px against DSH's own sizes
@@ -4286,6 +4357,34 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
 .cm-ap-range > span { color: var(--dsw-alias-label-secondary); }
 .cm-ap-range output { text-align: right; font: 12px var(--ds-font-family-code); font-variant-numeric: tabular-nums; }
 .cm-ap-range input { width: 100%; margin: 0; accent-color: var(--ap-accent); cursor: pointer; }
+.cm-width { display: grid; gap: 8px; max-width: 380px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.cm-ap-pop .cm-width { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.cm-width-head, .cm-width-foot, .cm-width-track, .cm-width-dock, .cm-width-field { display: flex; align-items: center; gap: 8px; }
+.cm-width-head, .cm-width-foot { justify-content: space-between; flex-wrap: wrap; }
+.cm-width-head strong { font-size: 13px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.cm-width-head .cm-ap-seg { grid-template-columns: 1fr 1fr; }
+.cm-width-head .cm-ap-seg button { padding: 3px 10px; }
+.cm-width-foot label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+.cm-width-foot input, .cm-width-slider { accent-color: var(--ap-accent); margin: 0; cursor: pointer; }
+.cm-width-slider { min-width: 0; flex: 1; height: 16px; }
+.cm-width-slider:disabled { opacity: .5; cursor: default; }
+.cm-width-field { gap: 3px; border: 1px solid var(--ap-edge); padding: 3px 6px; border-radius: 6px; font-variant-numeric: tabular-nums; }
+.cm-width-field:focus-within { border-color: var(--ap-hot); box-shadow: var(--ap-glow); }
+.cm-width-field input { width: 5ch; min-width: 0; text-align: right; background: none; border: 0; padding: 0; font: inherit;
+  color: var(--dsw-alias-label-primary); font-variant-numeric: tabular-nums; }
+.cm-width .cm-width-field input:focus-visible, .cm-width-dock .cm-width-field input:focus-visible { outline: none; box-shadow: none; }
+.cm-width-foot button, .cm-width-dock button { color: var(--ap-accent); cursor: pointer; font: inherit;
+  padding: 2px 4px; border-radius: 4px; border: none; background: none; white-space: nowrap; }
+.cm-width-foot button:hover, .cm-width-dock button:hover { background: var(--ap-soft); }
+.cm-width small { font-size: 11px; line-height: 1.4; }
+.cm-width-dock { gap: 4px; min-width: 0; padding: 1px 5px; font: 12px/18px var(--dsw-font-family);
+  border-radius: 8px; background: var(--cm-chip, var(--dsw-alias-bg-layer-1)); color: var(--dsw-alias-label-secondary); }
+.cm-width-dock .cm-width-field { padding: 0 2px; border-color: transparent; }
+.cm-width-dock .cm-width-field:hover, .cm-width-dock .cm-width-field:focus-within { border-color: var(--ap-edge); }
+.cm-width-dock .cm-width-slider { flex: 0 1 88px; width: clamp(44px, 7vw, 88px); }
+.cm-width-dock button { padding: 0 3px; }
+:is([data-sidebar-chat], [data-conversation-variant="embedded"]) .cm-width-dock { display: none; }
+@media (max-width: 880px) { .cm-width-dock .cm-width-slider { display: none; } }
 @media (prefers-reduced-motion: reduce) { .cm-ap-pop { animation: none; } .cm-ap-btn svg, .cm-ap-btn { transition: none; } }
 
 /* rounded selection boxes drawn by selectionSkin (body-level, so the colours
@@ -4403,6 +4502,110 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
         h('span', { className: 'cm-ap-time-ticks', 'aria-hidden': 'true' },
           h('span', null, '0'), h('span', null, '6'), h('span', null, '12'), h('span', null, '18'), h('span', null, '24'))));
     }
+    // Observe only the active conversation's layout, never streaming messages.
+    function useWidthMetrics(anchor, fixed) {
+      const [metrics, set] = React.useState({ max: 2000, actual: null });
+      React.useLayoutEffect(() => {
+        const owner = anchor.current;
+        if (owner?.closest('[data-sidebar-chat], [data-conversation-variant="embedded"]')) return;
+        const chat = owner?.closest(MAIN_CHAT) || owner?.closest('[data-phase]')?.querySelector(MAIN_CHAT)
+          || [...document.querySelectorAll(MAIN_CHAT)].find((el) => el.offsetWidth > 0);
+        if (!chat) { set({ max: 2000, actual: null }); return; }
+        const scroll = chat.querySelector('[data-conversation-scroll]') || chat;
+        const measure = () => {
+          const viewport = scroll.clientWidth;
+          // The temporary end inset itself depends on the chosen width. As in
+          // Widthkeeper it affects the live reading, never the slider's domain.
+          const max = widthLimit(chat.offsetWidth, viewport);
+          const computed = getComputedStyle(chat);
+          const axis = parseFloat(computed.getPropertyValue('--dsh-chat-content-width-resolved'))
+            || parseFloat(computed.getPropertyValue('--dsh-chat-content-width'));
+          const inset = parseFloat(getComputedStyle(scroll).paddingInlineEnd) || 0;
+          const actual = axis > 0 && viewport > 0 ? Math.max(1, Math.round(Math.min(axis, viewport - inset - 64))) : null;
+          set((prev) => prev.max === max && prev.actual === actual ? prev : { max, actual });
+        };
+        const resize = new ResizeObserver(measure);
+        resize.observe(chat);
+        resize.observe(scroll);
+        const handles = new MutationObserver(measure);
+        if (!fixed) handles.observe(chat, { attributes: true, attributeFilter: ['style'] });
+        measure();
+        return () => { resize.disconnect(); handles.disconnect(); };
+      }, [anchor, fixed]);
+      return metrics;
+    }
+
+    const widthCopy = {
+      zh: { width: '会话宽度', auto: '自动', fixed: '固定', slider: '正文宽度滑杆', px: '正文宽度（像素）',
+        dock: '在输入框下方显示控件', reset: '重置宽度', switchAuto: '切回自动宽度', pin: '固定当前宽度',
+        narrow: '窗口较窄，拉宽后可调整', saved: '已保存', limit: '当前上限', adaptive: '跟随原生宽度，可拖动两侧手柄',
+        unknown: '当前无会话读数，显示上次固定值', restore: '使用上次固定宽度' },
+      en: { width: 'Chat width', auto: 'Auto', fixed: 'Fixed', slider: 'Chat width slider', px: 'Chat width in pixels',
+        dock: 'Show below composer', reset: 'Reset width', switchAuto: 'Use automatic width', pin: 'Pin current width',
+        narrow: 'Widen the window to adjust', saved: 'Saved', limit: 'Current limit', adaptive: 'Use the native width and edge handles',
+        unknown: 'No live reading. Showing the last fixed width.', restore: 'Use last fixed width' },
+    };
+
+    function WidthControls({ store, t, compact = false, anchor }) {
+      const prefs = React.useSyncExternalStore(store.subscribe, store.get);
+      const root = React.useRef(null);
+      const { max, actual } = useWidthMetrics(anchor || root, prefs.fixed);
+      const [draft, setDraft] = React.useState(null);
+      const shown = prefs.fixed ? prefs.px : actual ?? prefs.px;
+      const position = boundedWidth(shown, max);
+      const locked = max <= 640;
+      const pinTitle = locked || actual === null ? `${t('restore')} · ${prefs.px}px` : `${t('pin')} · ${position}px`;
+      const fix = (px) => { setDraft(null); store.update({ fixed: true, px }); };
+      const pin = () => { if (!prefs.fixed) fix(locked || actual === null ? prefs.px : position); };
+      const auto = () => { setDraft(null); store.update({ fixed: false }); };
+      const commit = () => {
+        if (draft === null) return;
+        const n = exactWidth(draft, max);
+        setDraft(null);
+        if (n !== null && (!prefs.fixed || n !== shown)) fix(n);
+      };
+      const note = locked ? t('narrow') : !prefs.fixed ? t(actual === null ? 'unknown' : 'adaptive') : `${t('limit')} ${max}px`;
+      const hint = prefs.fixed && prefs.px > max ? `${note} · ${t('saved')} ${prefs.px}px` : note;
+      const range = h('input', { type: 'range', className: 'cm-width-slider', min: Math.min(640, max), max, step: 1,
+        value: position, disabled: locked, title: hint, 'aria-label': t('slider'), 'aria-valuetext': `${position}px`,
+        onKeyDown: (e) => {
+          const next = widthStep(position, max, e.key);
+          if (next === null) return;
+          e.preventDefault();
+          fix(next);
+        },
+        onChange: (e) => fix(sliderWidth(Number(e.target.value), max)),
+      });
+      const field = h('label', { className: 'cm-width-field', title: hint },
+        h('input', { type: 'text', inputMode: 'numeric', maxLength: 6, 'aria-label': t('px'),
+          value: draft ?? String(compact && prefs.fixed ? Math.min(max, shown) : shown), disabled: locked,
+          onFocus: (e) => e.target.select(), onClick: (e) => { if (draft === null) e.currentTarget.select(); },
+          onChange: (e) => setDraft(e.target.value), onBlur: commit,
+          onKeyDown: (e) => {
+            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) { e.stopPropagation(); return; }
+            if (e.key !== 'Enter' && e.key !== 'Escape') return;
+            e.preventDefault(); e.stopPropagation();
+            if (e.key === 'Escape') setDraft(null);
+            else e.currentTarget.blur();
+          } }), 'px');
+      if (compact) return h('div', { className: 'cm-ap cm-width-dock', ref: root }, range,
+        prefs.fixed ? field : null,
+        h('button', { type: 'button', title: prefs.fixed ? t('switchAuto') : pinTitle,
+          'aria-label': prefs.fixed ? t('switchAuto') : pinTitle,
+          onClick: prefs.fixed ? auto : pin }, prefs.fixed ? '↺' : t('auto')));
+      return h('div', { ref: root, className: 'cm-width', role: 'group', 'aria-label': t('width') },
+        h('div', { className: 'cm-width-head' }, h('strong', null, t('width')),
+          h('div', { className: 'cm-ap-seg', role: 'radiogroup', 'aria-label': t('width') },
+            h('button', { type: 'button', 'aria-checked': !prefs.fixed, role: 'radio', onClick: auto }, t('auto')),
+            h('button', { type: 'button', 'aria-checked': prefs.fixed, role: 'radio', title: prefs.fixed ? undefined : pinTitle, onClick: pin }, t('fixed')))),
+        h('div', { className: 'cm-width-track' }, range, field),
+        h('small', null, hint),
+        h('div', { className: 'cm-width-foot' },
+          h('label', null, h('input', { type: 'checkbox', checked: prefs.dock,
+            onChange: (e) => store.update({ dock: e.target.checked }) }), t('dock')),
+          h('button', { type: 'button', onClick: () => { setDraft(null); store.update(WIDTH_DEFAULT); } }, t('reset'))));
+    }
+
     const fontCopy = {
       zh: { text: '自定义界面字体', code: '自定义等宽字体', apply: '应用', applied: '已设置',
         hint: '输入本机字体名，多个用逗号分隔', fallback: '未安装的字体会自动跳过',
@@ -4527,7 +4730,7 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
           : exact ? h('small', { className: 'cm-ap-font-note' }, `${t('exact')} · ${faces.find((f) => f.weight === w)?.style}`) : null);
     }
 
-    function AppearanceControls({ bridge, look, themes, wallpaper, fontText, library }) {
+    function AppearanceControls({ bridge, look, themes, wallpaper, fontText, library, width }) {
       const snap = React.useSyncExternalStore(bridge.subscribe, bridge.snapshot);
       const lk = React.useSyncExternalStore(look.subscribe, look.get);
       const catalog = React.useSyncExternalStore(library.subscribe, library.get);
@@ -4549,6 +4752,8 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
         place();
         const away = (e) => {
           if (pop.current?.contains(e.target) || trigger.current?.contains(e.target)) return;
+          // The capture listener can unmount the field before its native blur.
+          pop.current?.querySelector('.cm-width-field input:focus')?.blur();
           setOpen(false);
         };
         const key = (e) => { if (e.key === 'Escape') { setOpen(false); trigger.current?.focus(); } };
@@ -4629,6 +4834,7 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
         ref: pop, className: 'cm-ap cm-ap-pop', role: 'dialog', 'aria-label': '外观与字体',
         style: { top: pos.top, right: pos.right },
       },
+        h(WidthControls, { store: width, t: fontText, anchor: trigger }),
         h('p', { className: 'cm-ap-sec' }, '配色主题'),
         themeList,
         h('p', { className: 'cm-ap-sec' }, '明暗'),
@@ -4642,8 +4848,7 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
               title: themes.auto() ? '天色主题随日出日落自动切换明暗；关掉「随时间变化」后可手动选择'
                 : themes.theme().schemes.length < 2 && id !== themes.theme().schemes[0] ? `${themes.theme().label} 只有${themes.theme().schemes[0] === 'dark' ? '深色' : '浅色'}版` : undefined,
             }))),
-        // DeepSeek Harness is DSH as shipped: the plugin's own controls are
-        // hidden there, since each one would change that look
+        // Layout preferences apply independently of the colour theme.
         ...(ts.id === DSH_ID ? [
           h('p', { key: 'n', className: 'cm-ap-note' }, '已还原为 DeepSeek Harness 原版外观。字体、字号、字重、文字颜色和不透明度均使用 DSH 自带设置；选择其他主题即可恢复翰墨样式和之前的设置。'),
         ] : [
@@ -4691,7 +4896,7 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
       return h('span', { className: 'cm-ap cm-ap-bar' },
         h('button', {
           ref: trigger, type: 'button', className: 'cm-ap-btn',
-          title: '外观：主题、字体、颜色与透明度', 'aria-label': '外观设置', 'aria-haspopup': 'dialog', 'aria-expanded': String(open),
+          title: '外观：主题、会话宽度、字体、颜色与透明度', 'aria-label': '外观设置', 'aria-haspopup': 'dialog', 'aria-expanded': String(open),
           onClick: () => setOpen((o) => !o),
         }, PALETTE),
         panel && (createPortal ? createPortal(panel, document.body) : panel));
@@ -6598,6 +6803,21 @@ body[data-cm-link-view] [data-sidebar-right-session][data-sidebar-right-open] [d
           return () => clearTimeout(timer);
         });
 
+        const locale = ctx.get?.('locale');
+        const fontNS = 'dsh-hanmo.fonts';
+        const copy = { zh: { ...fontCopy.zh, ...widthCopy.zh }, en: { ...fontCopy.en, ...widthCopy.en } };
+        if (locale) ctx.effect(() => locale.register(fontNS, copy));
+        const fontText = locale ? locale.bind(fontNS) : (key) => copy.zh[key];
+        const width = widthStore();
+        ctx.effect(() => width.start(), 'hanmo: main conversation width');
+        function WidthDock() {
+          const prefs = React.useSyncExternalStore(width.subscribe, width.get);
+          return prefs.dock ? h(WidthControls, { store: width, t: fontText, compact: true }) : null;
+        }
+        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock', id: 'hanmo-width', order: 10, label: () => fontText('width'),
+        }, WidthDock));
+
         // the same themes in DSH's Settings > General, under DSH's Appearance row
         function SettingsThemeRow() {
           const snap = React.useSyncExternalStore(bridge.subscribe, bridge.snapshot);
@@ -6609,6 +6829,7 @@ body[data-cm-link-view] [data-sidebar-right-session][data-sidebar-right-open] [d
               h('div', { className: 'cm-ap-row-desc' }, '来自 Hanmo 插件。也可以在会话标题栏的「外观与字体」里切换，那里还能调字体和文字颜色。')),
             h('div', { className: 'cm-ap-themes cm-ap-themes-wide', role: 'radiogroup', 'aria-label': '配色主题' },
               THEMES.map((t) => themeCard(t, ts.id === t.id, scheme, () => themes.select(t.id)))),
+            h(WidthControls, { store: width, t: fontText }),
             ts.id === DSH_ID ? null : h('div', { className: 'cm-ap-row-text' },
               h('div', { className: 'cm-ap-row-title' }, '渐变天空'),
               h('div', { className: 'cm-ap-row-desc' }, '把当前主题的配色画成一片日落天空，可分别铺到侧边栏和主面板。每套主题各自记住选择。')),
@@ -6622,11 +6843,7 @@ body[data-cm-link-view] [data-sidebar-right-session][data-sidebar-right-open] [d
           name: 'settings.general.item', id: 'hanmo-color-theme', order: 10.5,
         }, SettingsThemeRow));
 
-        const locale = ctx.get?.('locale');
-        const fontNS = 'dsh-hanmo.fonts';
-        if (locale) ctx.effect(() => locale.register(fontNS, fontCopy));
-        const fontText = locale ? locale.bind(fontNS) : (key) => fontCopy.zh[key];
-        function HeaderAppearance() { return h(AppearanceControls, { bridge, look, themes, wallpaper, fontText, library }); }
+        function HeaderAppearance() { return h(AppearanceControls, { bridge, look, themes, wallpaper, fontText, library, width }); }
         ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
           name: 'conversation.session.header.utilities', id: 'hanmo-appearance', order: 1000,
           label: () => '外观与字体',
