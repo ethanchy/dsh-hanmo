@@ -1159,7 +1159,7 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
     function beamDuration(w, h, r = 8) { return Math.max(2000, beamPath(w, h, r).total / BEAM_SPEED * 1000); }
 
     function attach(root) {
-      root.setAttribute(ATTR, '1.7.13-dev.4'); // plugin build, handy to confirm a reload took effect
+      root.setAttribute(ATTR, '1.7.13-dev.5'); // plugin build, handy to confirm a reload took effect
       const tracks = new Map(); // container -> { hl, row, s, v, at, raf, restore }
 
       function trackFor(box, kind) {
@@ -4397,6 +4397,21 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
 .cm-stats-toggle:hover, .cm-stats-toggle[aria-expanded="true"] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 .cm-stats-toggle:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
 .cm-stats-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+/* Fold only the resident input card and its own readings. The native editor,
+   attachments, queue, task strip and any takeover remain mounted. */
+.cm-composer-restore[hidden] { display: none; }
+[data-composer-seat] [data-composer-card]:has(.cm-composer-restore:not([hidden])) {
+  width: min(112px, 100%); height: 26px; min-height: 0; padding: 0; gap: 0; border-radius: 14px;
+  background: var(--cm-chip, var(--dsw-alias-bg-layer-1)); }
+[data-composer-seat] [data-composer-card]:has(.cm-composer-restore:not([hidden])) > :not([data-composer-overlay]),
+[data-composer-seat] [data-composer-card]:has(.cm-composer-restore:not([hidden])) + [data-composer-dock] { display: none; }
+[data-composer-overlay]:has(.cm-composer-restore:not([hidden])) { height: 100%; }
+.cm-composer-restore:not([hidden]) { position: absolute; inset: 0; width: 100%; height: 100%; display: inline-flex;
+  align-items: center; justify-content: center; gap: 5px; padding: 0 8px; color: var(--dsw-alias-label-secondary);
+  background: transparent; border-radius: 14px; border: 1px solid var(--dsw-alias-border-l2);
+  font: var(--cm-w-ui, 400) 12px/1 var(--dsw-font-family); white-space: nowrap; cursor: pointer; }
+.cm-composer-restore:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.cm-composer-restore:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
 /* The original dock stays mounted. Its children, live readings, anchors, and
    DSH's portaled detail dialogs are neither cloned nor reparented. */
 [data-composer-card]:has(.cm-stats-seat[data-layout]) + [data-composer-dock] {
@@ -4610,12 +4625,14 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
 
     const widthCopy = {
       zh: { width: '会话宽度', auto: '自动', fixed: '固定', slider: '正文宽度滑杆', px: '正文宽度（像素）',
+        restoreComposer: '展开输入框', composerHint: '双击输入框空白处收起，点击底部小条恢复',
         dock: '在统计栏显示宽度控件', reset: '重置宽度', switchAuto: '切回自动宽度', pin: '固定当前宽度',
         stats: '会话统计', position: '统计栏位置', below: '输入框下方', inside: '输入框内', icon: '仅图标',
         foldHint: '空间不足时自动收起，点击统计图标展开', iconHint: '点击模型选择器旁的统计图标展开',
         narrow: '窗口较窄，拉宽后可调整', saved: '已保存', limit: '当前上限', adaptive: '跟随原生宽度，可拖动两侧手柄',
         unknown: '当前无会话读数，显示上次固定值', restore: '使用上次固定宽度' },
       en: { width: 'Chat width', auto: 'Auto', fixed: 'Fixed', slider: 'Chat width slider', px: 'Chat width in pixels',
+        restoreComposer: 'Show input', composerHint: 'Double-click empty input space to fold. Click the strip to restore.',
         dock: 'Show width in stats', reset: 'Reset width', switchAuto: 'Use automatic width', pin: 'Pin current width',
         stats: 'Session statistics', position: 'Statistics bar', below: 'Below', inside: 'Inside', icon: 'Icon only',
         foldHint: 'Folds when space is tight. Click the chart to expand.', iconHint: 'Click the chart next to the model selector.',
@@ -4683,6 +4700,79 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
           h('button', { type: 'button', onClick: () => { setDraft(null); store.update(WIDTH_DEFAULT); } }, t('reset'))));
     }
 
+    // The editor and each Lexical paragraph cover the full line. Only the
+    // text runs occupy ink; the rest of a line should still be double-clickable.
+    function hitsDraftText(rects, x, y) {
+      for (const r of rects) {
+        if (r.width > 0 && x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 2 && y <= r.bottom + 2) return true;
+      }
+      return false;
+    }
+    function plainComposerGesture(e) {
+      return e.button === 0 && !e.defaultPrevented && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing;
+    }
+    function blankComposerPoint(card, e) {
+      const target = e.target;
+      if (!plainComposerGesture(e) || !target.closest) return false;
+      if (target.closest('[data-composer-overlay], [data-slot="conversation.input.attachments"], [contenteditable="false"], '
+        + '[data-lexical-decorator], button, a, input, label, select, textarea, svg, img, [role="button"], [role="menu"], [role="dialog"]')) return false;
+      const scroll = card.querySelector('[data-input-scroll]');
+      const editor = scroll?.querySelector('[data-composer-input][contenteditable="true"]');
+      if (!editor || editor.getAttribute('aria-disabled') === 'true'
+          || card.querySelector('[data-composer-composing], [aria-expanded="true"]')) return false;
+      if (target === card) return true;
+      const row = scroll.nextElementSibling;
+      if (row?.contains(target)) return target === row || target.parentElement === row;
+      if (!scroll.contains(target)) return false;
+      const doc = card.ownerDocument;
+      const paragraph = target.closest('p');
+      const range = doc.createRange();
+      // The placeholder is a pointer-transparent sibling of the editor.
+      const line = paragraph && editor.contains(paragraph) ? paragraph : editor;
+      for (const part of [line, scroll.querySelector('[data-composer-placeholder]')]) {
+        if (!part) continue;
+        const nodes = doc.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+        while (nodes.nextNode()) {
+          range.selectNodeContents(nodes.currentNode);
+          if (hitsDraftText(range.getClientRects(), e.clientX, e.clientY)) return false;
+        }
+      }
+      return true;
+    }
+
+    function ComposerFold({ t }) {
+      const restore = React.useRef(null);
+      const [folded, setFolded] = React.useState(false);
+      const returning = React.useRef(false);
+      React.useLayoutEffect(() => {
+        const card = restore.current?.closest('[data-composer-card]');
+        const chat = card?.closest(MAIN_CHAT);
+        if (!chat || !card.closest('[data-composer-seat]') || !CSS.supports('selector(:has(*))')) return;
+        const fold = (e) => {
+          if (chat.dataset.contentPhase !== 'active' || !blankComposerPoint(card, e)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setFolded(true);
+        };
+        card.addEventListener('dblclick', fold);
+        return () => card.removeEventListener('dblclick', fold);
+      }, []);
+      React.useLayoutEffect(() => {
+        if (folded) restore.current.focus({ preventScroll: true });
+        else if (returning.current) {
+          returning.current = false;
+          const card = restore.current.closest('[data-composer-card]');
+          card?.querySelector('[data-composer-input][contenteditable="true"]')?.focus({ preventScroll: true });
+        }
+      }, [folded]);
+      return h('button', { ref: restore, type: 'button', className: 'cm-composer-restore', hidden: !folded,
+        title: t('restoreComposer'),
+        onClick: () => { returning.current = true; setFolded(false); } },
+      h('svg', { viewBox: '0 0 14 14', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5,
+        strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M3 9 7 5 11 9' })),
+      t('restoreComposer'));
+    }
+
     function StatsPreference({ store, t }) {
       const mode = React.useSyncExternalStore(store.subscribe, store.get);
       return h('div', { className: 'cm-stats-pref' },
@@ -4691,7 +4781,8 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
           ['below', 'inside', 'icon'].map((id) => h('button', {
             type: 'button', key: id, role: 'radio', 'aria-checked': mode === id, onClick: () => store.set(id),
           }, t(id)))),
-        mode !== 'below' && h('small', null, t(mode === 'inside' ? 'foldHint' : 'iconHint')));
+        mode !== 'below' && h('small', null, t(mode === 'inside' ? 'foldHint' : 'iconHint')),
+        h('small', null, t('composerHint')));
     }
 
     function ComposerStats({ mode, t }) {
@@ -7005,6 +7096,11 @@ body[data-cm-link-view] [data-sidebar-right-session][data-sidebar-right-open] [d
         const copy = { zh: { ...fontCopy.zh, ...widthCopy.zh }, en: { ...fontCopy.en, ...widthCopy.en } };
         if (locale) ctx.effect(() => locale.register(fontNS, copy));
         const fontText = locale ? locale.bind(fontNS) : (key) => copy.zh[key];
+        // A new session always starts expanded; never persist a hidden editor.
+        function FoldSeat({ sessionId }) { return h(ComposerFold, { key: sessionId, t: fontText }); }
+        ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({
+          name: 'conversation.input.overlay', id: 'hanmo-composer-fold', order: 100, label: () => fontText('restoreComposer'),
+        }, FoldSeat));
         const width = widthStore();
         const stats = statsStore();
         ctx.effect(() => {

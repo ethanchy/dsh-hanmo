@@ -56,6 +56,10 @@ To confirm it loaded, run this in the browser console. It prints the plugin vers
 document.querySelector('[data-hanmo]').dataset.hanmo
 ```
 
+## Collapse the composer
+
+Double-click blank space in the main conversation's bottom input card, including empty space after text or between toolbar controls. The editor, toolbar and stats fold into a **Show input** strip. Click it to resume editing with the draft and attachments intact. Double-clicking text, controls, the transcript or an embedded chat does not fold the composer. Expand it to reach the stop button while a response is running.
+
 ## Statistics bar
 
 In the header palette or Settings → General, choose **Statistics bar** below **Chat width**. **Below** keeps the original placement. **Inside** centres the native readings between the access and model controls and folds them into a chart button when space runs out. **Icon only** keeps them folded at all widths. Click the chart to open the readings above the toolbar; click outside or press Escape to close. Native detail panels and the optional width control remain interactive.
