@@ -1159,7 +1159,7 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
     function beamDuration(w, h, r = 8) { return Math.max(2000, beamPath(w, h, r).total / BEAM_SPEED * 1000); }
 
     function attach(root) {
-      root.setAttribute(ATTR, '1.7.13-dev.2'); // plugin build, handy to confirm a reload took effect
+      root.setAttribute(ATTR, '1.7.13-dev.3'); // plugin build, handy to confirm a reload took effect
       const tracks = new Map(); // container -> { hl, row, s, v, at, raf, restore }
 
       function trackFor(box, kind) {
@@ -1910,6 +1910,32 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
           return () => { window.removeEventListener('storage', changed); listeners.delete(paint); style.remove(); };
         },
       };
+    }
+
+    // Keep the stats placement independent of both width reset and theme reset.
+    const STATS_KEY = 'hanmo:composer-stats';
+    const statsMode = (v) => v === 'inside' || v === 'icon' ? v : 'below';
+    function statsStore() {
+      const listeners = new Set();
+      let mode = 'below';
+      try { mode = statsMode(localStorage.getItem(STATS_KEY)); } catch { /* optional storage */ }
+      const set = (next, persist = true) => {
+        next = statsMode(next);
+        if (mode === next) return;
+        mode = next;
+        if (persist) try { localStorage.setItem(STATS_KEY, mode); } catch { /* memory only */ }
+        for (const fn of listeners) fn();
+      };
+      return { get: () => mode, set, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
+    }
+
+    // Fit between actual button groups, not the window edges. Prefer the card's
+    // centre; slide a little toward the free side before folding to the icon.
+    function statsPlacement(mode, card, left, right, demand, compact) {
+      const start = left.right + 12, end = right.left - 12;
+      if (mode !== 'inside' || compact || demand <= 0 || demand > end - start
+          || left.bottom <= right.top || right.bottom <= left.top) return null;
+      return Math.max(start, Math.min(end - demand, (card.left + card.right - demand) / 2));
     }
 
     const LOOK_KEY = 'hanmo:look';
@@ -4358,7 +4384,37 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
 .cm-ap-range output { text-align: right; font: 12px var(--ds-font-family-code); font-variant-numeric: tabular-nums; }
 .cm-ap-range input { width: 100%; margin: 0; accent-color: var(--ap-accent); cursor: pointer; }
 .cm-width { display: grid; gap: 8px; max-width: 380px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
-.cm-ap-pop .cm-width { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.cm-ap-pop .cm-width { margin-bottom: 12px; }
+.cm-stats-pref { max-width: 380px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.cm-ap-pop .cm-stats-pref { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.cm-stats-pref strong { display: block; margin-bottom: 6px; color: var(--dsw-alias-label-primary); font-size: 13px; font-weight: 500; }
+.cm-stats-pref small { display: block; margin-top: 5px; font-size: 11px; line-height: 1.4; }
+.cm-stats-seat { display: none; }
+.cm-stats-seat:is([data-layout="folded"],[data-layout="open"]) { display: inline-flex; flex: none; }
+.cm-stats-seat[data-measure] { position: absolute; }
+.cm-stats-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 3px; height: 28px; padding: 0 5px;
+  border: 0; border-radius: 7px; background: none; color: var(--dsw-alias-label-secondary); cursor: pointer; }
+.cm-stats-toggle:hover, .cm-stats-toggle[aria-expanded="true"] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+.cm-stats-toggle:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.cm-stats-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+/* The original dock stays mounted. Its children, live readings, anchors, and
+   DSH's portaled detail dialogs are neither cloned nor reparented. */
+[data-composer-card]:has(.cm-stats-seat[data-layout]) + [data-composer-dock] {
+  position: absolute; z-index: 2; box-sizing: border-box; width: max-content; max-width: 100%; min-height: 0;
+  margin: 0; padding: 0; gap: 12px; left: var(--cm-stats-x, 0px); top: var(--cm-stats-y, 0px); }
+[data-composer-seat] div:has(> [data-composer-card] .cm-stats-seat[data-layout]) { position: relative; }
+[data-composer-card]:has(.cm-stats-seat[data-layout="inline"]) + [data-composer-dock] { translate: 0 -50%; }
+[data-composer-card]:has(.cm-stats-seat[data-measure]) + [data-composer-dock] { max-width: none; }
+[data-composer-card]:has(.cm-stats-seat:is([data-layout="folded"],[data-measure])) + [data-composer-dock] {
+  visibility: hidden; pointer-events: none; overflow: hidden; height: 0; left: 0; top: 0; }
+[data-composer-card]:has(.cm-stats-seat[data-layout="open"]:not([data-measure])) + [data-composer-dock] {
+  top: auto; bottom: calc(100% - var(--cm-stats-panel-y)); left: var(--cm-stats-panel-x); width: var(--cm-stats-panel-w);
+  max-height: var(--cm-stats-panel-h); overflow: auto; overscroll-behavior: contain; flex-direction: column;
+  align-items: stretch; gap: 10px; padding: 12px; border-radius: 12px; background: var(--dsw-specific-menu, var(--dsw-alias-bg-overlay));
+  box-shadow: var(--dsw-elevation-prominent, 0 0 0 1px var(--dsw-alias-border-l2)); }
+[data-composer-card]:has(.cm-stats-seat[data-layout="open"]:not([data-measure])) + [data-composer-dock] :is([data-slot],[data-slot-item]) { display: contents; }
+[data-composer-card]:has(.cm-stats-seat[data-layout="open"]:not([data-measure])) + [data-composer-dock] :is([data-composer-stat],span) > button[aria-haspopup="dialog"] {
+  width: 100%; min-height: 28px; justify-content: flex-start; color: var(--dsw-alias-label-primary); }
 .cm-width-head, .cm-width-foot, .cm-width-track, .cm-width-dock, .cm-width-field { display: flex; align-items: center; gap: 8px; }
 .cm-width-head, .cm-width-foot { justify-content: space-between; flex-wrap: wrap; }
 .cm-width-head strong { font-size: 13px; font-weight: 500; color: var(--dsw-alias-label-primary); }
@@ -4537,11 +4593,15 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
 
     const widthCopy = {
       zh: { width: '会话宽度', auto: '自动', fixed: '固定', slider: '正文宽度滑杆', px: '正文宽度（像素）',
-        dock: '在输入框下方显示控件', reset: '重置宽度', switchAuto: '切回自动宽度', pin: '固定当前宽度',
+        dock: '在统计栏显示宽度控件', reset: '重置宽度', switchAuto: '切回自动宽度', pin: '固定当前宽度',
+        stats: '会话统计', position: '统计栏位置', below: '输入框下方', inside: '输入框内', icon: '仅图标',
+        foldHint: '空间不足时自动收起，点击统计图标展开', iconHint: '点击模型选择器旁的统计图标展开',
         narrow: '窗口较窄，拉宽后可调整', saved: '已保存', limit: '当前上限', adaptive: '跟随原生宽度，可拖动两侧手柄',
         unknown: '当前无会话读数，显示上次固定值', restore: '使用上次固定宽度' },
       en: { width: 'Chat width', auto: 'Auto', fixed: 'Fixed', slider: 'Chat width slider', px: 'Chat width in pixels',
-        dock: 'Show below composer', reset: 'Reset width', switchAuto: 'Use automatic width', pin: 'Pin current width',
+        dock: 'Show width in stats', reset: 'Reset width', switchAuto: 'Use automatic width', pin: 'Pin current width',
+        stats: 'Session statistics', position: 'Statistics bar', below: 'Below', inside: 'Inside', icon: 'Icon only',
+        foldHint: 'Folds when space is tight. Click the chart to expand.', iconHint: 'Click the chart next to the model selector.',
         narrow: 'Widen the window to adjust', saved: 'Saved', limit: 'Current limit', adaptive: 'Use the native width and edge handles',
         unknown: 'No live reading. Showing the last fixed width.', restore: 'Use last fixed width' },
     };
@@ -4604,6 +4664,125 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
           h('label', null, h('input', { type: 'checkbox', checked: prefs.dock,
             onChange: (e) => store.update({ dock: e.target.checked }) }), t('dock')),
           h('button', { type: 'button', onClick: () => { setDraft(null); store.update(WIDTH_DEFAULT); } }, t('reset'))));
+    }
+
+    function StatsPreference({ store, t }) {
+      const mode = React.useSyncExternalStore(store.subscribe, store.get);
+      return h('div', { className: 'cm-stats-pref' },
+        h('strong', null, t('position')),
+        h('div', { className: 'cm-ap-seg', role: 'radiogroup', 'aria-label': t('position') },
+          ['below', 'inside', 'icon'].map((id) => h('button', {
+            type: 'button', key: id, role: 'radio', 'aria-checked': mode === id, onClick: () => store.set(id),
+          }, t(id)))),
+        mode !== 'below' && h('small', null, t(mode === 'inside' ? 'foldHint' : 'iconHint')));
+    }
+
+    function ComposerStats({ mode, t }) {
+      const ref = React.useRef(null);
+      const uid = `cm-stats-${React.useId().replace(/[^a-z0-9_-]/gi, '')}`;
+      const [open, setOpen] = React.useState(false);
+      const [layout, setLayout] = React.useState(null);
+      React.useLayoutEffect(() => {
+        const seat = ref.current;
+        const card = seat.closest('[data-composer-card]');
+        const root = card?.parentElement;
+        const dock = card?.nextElementSibling;
+        const chat = card?.closest(MAIN_CHAT);
+        if (!root || !dock?.matches('[data-composer-dock]') || !chat || !card.closest('[data-composer-seat]')) return;
+        const row = [...card.children].find((child) => child.contains(seat));
+        if (!row || row.children.length !== 2) return;
+        const [leading, trailing] = row.children;
+        let frame = 0;
+        const measure = () => {
+          frame = 0;
+          if (!card.isConnected || !card.offsetWidth || !leading.offsetWidth || chat.dataset.contentPhase === 'hero'
+              || !dock.querySelector('[data-composer-stat], button[aria-haspopup="dialog"], .cm-width-dock')) {
+            setOpen(false); setLayout(null); return;
+          }
+          // Measure intrinsic demand even when currently hidden or vertical.
+          // This marker is ours, not a mutation of a React-owned host node.
+          seat.dataset.measure = '';
+          let demand, a, b;
+          try {
+            demand = Math.ceil(Math.max(dock.scrollWidth, dock.getBoundingClientRect().width));
+            a = leading.getBoundingClientRect(); b = trailing.getBoundingClientRect();
+          } finally { delete seat.dataset.measure; }
+          const box = root.getBoundingClientRect();
+          const edge = card.getBoundingClientRect();
+          const x = statsPlacement(mode, edge, a, b, demand, row.hasAttribute('data-model-compact'));
+          const folded = x === null;
+          const button = seat.getBoundingClientRect();
+          const panelW = Math.min(290, box.width - 16, window.innerWidth - 16);
+          const panelX = Math.max(8, Math.min(box.width - panelW - 8, button.right - box.left - panelW));
+          const panelY = (button.height ? button.top : b.top) - box.top - 8;
+          const y = (a.top + a.bottom) / 2 - box.top;
+          const css = `--cm-stats-x:${Math.round((x ?? 0) - box.left)}px;--cm-stats-y:${Math.round(y)}px;`
+            + `--cm-stats-panel-w:${panelW}px;--cm-stats-panel-x:${Math.round(panelX)}px;`
+            + `--cm-stats-panel-y:${Math.round(panelY)}px;--cm-stats-panel-h:${Math.max(56, Math.floor(b.top - 24))}px;`;
+          // A DSH detail panel lives in a portal. Keep its real anchor visible
+          // if the toolbar narrows while a detail is already open.
+          if (!folded) setOpen(false);
+          else if (dock.querySelector('[aria-expanded="true"]')) setOpen(true);
+          setLayout((prev) => prev?.folded === folded && prev.css === css ? prev : { folded, css });
+        };
+        const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
+        const resize = new ResizeObserver(schedule);
+        for (const node of [root, card, row, leading, trailing, dock, seat]) resize.observe(node);
+        const changes = new MutationObserver(schedule);
+        changes.observe(dock, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-expanded'] });
+        changes.observe(chat, { attributes: true, attributeFilter: ['data-content-phase'] });
+        card.addEventListener('transitionend', schedule);
+        window.addEventListener('resize', schedule);
+        document.fonts?.addEventListener('loadingdone', schedule);
+        measure();
+        return () => {
+          resize.disconnect(); changes.disconnect(); cancelAnimationFrame(frame);
+          card.removeEventListener('transitionend', schedule);
+          window.removeEventListener('resize', schedule);
+          document.fonts?.removeEventListener('loadingdone', schedule);
+        };
+      }, [mode]);
+
+      React.useEffect(() => {
+        if (!open) return;
+        const seat = ref.current;
+        const dock = seat.closest('[data-composer-card]')?.nextElementSibling;
+        const dismiss = (e) => {
+          if (seat.contains(e.target) || dock?.contains(e.target)) return;
+          if (dock?.querySelector('[aria-expanded="true"]') && e.target.closest?.('[role="dialog"]')) return;
+          setOpen(false);
+        };
+        const escape = (e) => {
+          if (e.key !== 'Escape' || e.isComposing || dock?.querySelector('[aria-expanded="true"]')) return;
+          if (e.target.closest?.('.cm-width-field')) return;
+          setOpen(false); seat.querySelector('button')?.focus({ preventScroll: true });
+        };
+        const focus = (e) => {
+          if (e.key !== 'Tab' || e.shiftKey || !seat.contains(e.target)) return;
+          const first = dock?.querySelector('button:not(:disabled), input:not(:disabled)');
+          if (first) { first.focus({ preventScroll: true }); e.preventDefault(); }
+        };
+        document.addEventListener('pointerdown', dismiss, true);
+        document.addEventListener('click', dismiss, true);
+        document.addEventListener('keydown', escape, true);
+        document.addEventListener('keydown', focus);
+        return () => {
+          document.removeEventListener('pointerdown', dismiss, true);
+          document.removeEventListener('click', dismiss, true);
+          document.removeEventListener('keydown', escape, true);
+          document.removeEventListener('keydown', focus);
+        };
+      }, [open]);
+
+      const state = layout && (layout.folded ? (open ? 'open' : 'folded') : 'inline');
+      return h('span', { ref, id: uid, className: 'cm-stats-seat', 'data-layout': state },
+        layout && h('style', null, `[data-composer-card]:has(#${uid}) + [data-composer-dock]{${layout.css}}`),
+        h('button', { className: 'cm-stats-toggle', type: 'button', title: t('stats'), 'aria-label': t('stats'),
+          'aria-expanded': open, onClick: () => setOpen((v) => !v) },
+          h('svg', { viewBox: '0 0 18 18', width: 16, height: 16, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5,
+            strokeLinecap: 'round', 'aria-hidden': true }, h('path', { d: 'M2 15.5h14M4 12V8m5 4V3m5 9V6' })),
+          h('svg', { viewBox: '0 0 12 12', width: 12, height: 12, fill: 'none', stroke: 'currentColor', strokeWidth: 1.4,
+            strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M3 4.5 6 7.5 9 4.5' }))));
     }
 
     const fontCopy = {
@@ -4730,7 +4909,7 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
           : exact ? h('small', { className: 'cm-ap-font-note' }, `${t('exact')} · ${faces.find((f) => f.weight === w)?.style}`) : null);
     }
 
-    function AppearanceControls({ bridge, look, themes, wallpaper, fontText, library, width }) {
+    function AppearanceControls({ bridge, look, themes, wallpaper, fontText, library, width, stats }) {
       const snap = React.useSyncExternalStore(bridge.subscribe, bridge.snapshot);
       const lk = React.useSyncExternalStore(look.subscribe, look.get);
       const catalog = React.useSyncExternalStore(library.subscribe, library.get);
@@ -4835,6 +5014,7 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
         style: { top: pos.top, right: pos.right },
       },
         h(WidthControls, { store: width, t: fontText, anchor: trigger }),
+        h(StatsPreference, { store: stats, t: fontText }),
         h('p', { className: 'cm-ap-sec' }, '配色主题'),
         themeList,
         h('p', { className: 'cm-ap-sec' }, '明暗'),
@@ -6809,6 +6989,19 @@ body[data-cm-link-view] [data-sidebar-right-session][data-sidebar-right-open] [d
         if (locale) ctx.effect(() => locale.register(fontNS, copy));
         const fontText = locale ? locale.bind(fontNS) : (key) => copy.zh[key];
         const width = widthStore();
+        const stats = statsStore();
+        ctx.effect(() => {
+          const sync = (e) => { if (e.key === STATS_KEY && e.storageArea === localStorage) stats.set(e.newValue, false); };
+          window.addEventListener('storage', sync);
+          return () => window.removeEventListener('storage', sync);
+        }, 'hanmo: stats position');
+        function StatsSeat({ sessionId }) {
+          const mode = React.useSyncExternalStore(stats.subscribe, stats.get);
+          return mode === 'below' ? null : h(ComposerStats, { key: sessionId, mode, t: fontText });
+        }
+        ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+          name: 'conversation.input.right', id: 'hanmo-stats', order: 100, label: () => fontText('stats'),
+        }, StatsSeat));
         ctx.effect(() => width.start(), 'hanmo: main conversation width');
         function WidthDock() {
           const prefs = React.useSyncExternalStore(width.subscribe, width.get);
@@ -6830,6 +7023,7 @@ body[data-cm-link-view] [data-sidebar-right-session][data-sidebar-right-open] [d
             h('div', { className: 'cm-ap-themes cm-ap-themes-wide', role: 'radiogroup', 'aria-label': '配色主题' },
               THEMES.map((t) => themeCard(t, ts.id === t.id, scheme, () => themes.select(t.id)))),
             h(WidthControls, { store: width, t: fontText }),
+            h(StatsPreference, { store: stats, t: fontText }),
             ts.id === DSH_ID ? null : h('div', { className: 'cm-ap-row-text' },
               h('div', { className: 'cm-ap-row-title' }, '渐变天空'),
               h('div', { className: 'cm-ap-row-desc' }, '把当前主题的配色画成一片日落天空，可分别铺到侧边栏和主面板。每套主题各自记住选择。')),
@@ -6843,7 +7037,7 @@ body[data-cm-link-view] [data-sidebar-right-session][data-sidebar-right-open] [d
           name: 'settings.general.item', id: 'hanmo-color-theme', order: 10.5,
         }, SettingsThemeRow));
 
-        function HeaderAppearance() { return h(AppearanceControls, { bridge, look, themes, wallpaper, fontText, library, width }); }
+        function HeaderAppearance() { return h(AppearanceControls, { bridge, look, themes, wallpaper, fontText, library, width, stats }); }
         ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
           name: 'conversation.session.header.utilities', id: 'hanmo-appearance', order: 1000,
           label: () => '外观与字体',

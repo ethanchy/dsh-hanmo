@@ -56,6 +56,10 @@ To confirm it loaded, run this in the browser console. It prints the plugin vers
 document.querySelector('[data-hanmo]').dataset.hanmo
 ```
 
+## Statistics bar
+
+In the header palette or Settings → General, choose **Statistics bar** below **Chat width**. **Below** keeps the original placement. **Inside** centres the native readings between the access and model controls and folds them into a chart button when space runs out. **Icon only** keeps them folded at all widths. Click the chart to open the readings above the toolbar; click outside or press Escape to close. Native detail panels and the optional width control remain interactive.
+
 ## Moving from Widthkeeper
 
 The first run imports Widthkeeper's width, mode and dock visibility from the same client, then stores them independently. Do not leave both plugins active. **Reset width** restores a fixed 1000px and shows the dock controls without changing the theme, fonts or DSH's native width preference. Chat width is independent of the colour theme.
