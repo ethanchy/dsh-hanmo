@@ -5,7 +5,15 @@ import { runInNewContext } from 'node:vm';
 
 const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 const logic = source.slice(source.indexOf('function hitsDraftText('), source.indexOf('function blankComposerPoint('));
-const { hitsDraftText, plainComposerGesture } = runInNewContext(`${logic}\n({ hitsDraftText, plainComposerGesture })`);
+const { hitsDraftText, plainComposerGesture, supportsComposerFold } = runInNewContext(
+  `const CSS = 'sidebar stylesheet';\n${logic}\n({ hitsDraftText, plainComposerGesture, supportsComposerFold })`);
+
+test('capability check uses the owner window instead of the sidebar CSS string', () => {
+  assert.equal(supportsComposerFold(null), false);
+  assert.equal(supportsComposerFold({}), false);
+  assert.equal(supportsComposerFold({ CSS: { supports: (query) => query === 'selector(:has(*))' } }), true);
+  assert.equal(supportsComposerFold({ CSS: { supports: () => false } }), false);
+});
 
 test('preserves word selection on any text run and allows blank space after wrapped lines', () => {
   const runs = [

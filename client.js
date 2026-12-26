@@ -1159,7 +1159,7 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
     function beamDuration(w, h, r = 8) { return Math.max(2000, beamPath(w, h, r).total / BEAM_SPEED * 1000); }
 
     function attach(root) {
-      root.setAttribute(ATTR, '1.7.13-dev.5'); // plugin build, handy to confirm a reload took effect
+      root.setAttribute(ATTR, '1.7.13-dev.6'); // plugin build, handy to confirm a reload took effect
       const tracks = new Map(); // container -> { hl, row, s, v, at, raf, restore }
 
       function trackFor(box, kind) {
@@ -4711,6 +4711,10 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
     function plainComposerGesture(e) {
       return e.button === 0 && !e.defaultPrevented && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing;
     }
+    // CSS is also the sidebar stylesheet constant in this module.
+    function supportsComposerFold(view) {
+      return view?.CSS?.supports?.('selector(:has(*))') === true;
+    }
     function blankComposerPoint(card, e) {
       const target = e.target;
       if (!plainComposerGesture(e) || !target.closest) return false;
@@ -4747,7 +4751,7 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
       React.useLayoutEffect(() => {
         const card = restore.current?.closest('[data-composer-card]');
         const chat = card?.closest(MAIN_CHAT);
-        if (!chat || !card.closest('[data-composer-seat]') || !CSS.supports('selector(:has(*))')) return;
+        if (!chat || !card.closest('[data-composer-seat]') || !supportsComposerFold(card.ownerDocument.defaultView)) return;
         const fold = (e) => {
           if (chat.dataset.contentPhase !== 'active' || !blankComposerPoint(card, e)) return;
           e.preventDefault();
