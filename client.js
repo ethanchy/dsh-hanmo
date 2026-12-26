@@ -1159,7 +1159,7 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
     function beamDuration(w, h, r = 8) { return Math.max(2000, beamPath(w, h, r).total / BEAM_SPEED * 1000); }
 
     function attach(root) {
-      root.setAttribute(ATTR, '1.7.13-dev.3'); // plugin build, handy to confirm a reload took effect
+      root.setAttribute(ATTR, '1.7.13-dev.4'); // plugin build, handy to confirm a reload took effect
       const tracks = new Map(); // container -> { hl, row, s, v, at, raf, restore }
 
       function trackFor(box, kind) {
@@ -4440,6 +4440,23 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
 .cm-width-dock .cm-width-slider { flex: 0 1 88px; width: clamp(44px, 7vw, 88px); }
 .cm-width-dock button { padding: 0 3px; }
 :is([data-sidebar-chat], [data-conversation-variant="embedded"]) .cm-width-dock { display: none; }
+/* The palette and Settings are portaled outside the conversation frame.
+   Use the live UI face (including Hanmo's local aliases) in both. Only set
+   family/weight: leave each control's size, line height and colours intact. */
+body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-shortcut-modal="settings"]) {
+  font-family: var(--dsw-font-family);
+  font-weight: var(--cm-w-ui, 400);
+}
+/* Form controls and settings rows can reset the font or pin it to 400/500.
+   Keep font specimens, theme swatches, code and editor content independent. */
+body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-shortcut-modal="settings"])
+  :is(div, span, p, small, strong, b, em, a, label, legend, h1, h2, h3, h4, li, summary, dt, dd, th, td,
+      button, input, select, option, textarea, output):not(:where(
+        .cm-ap-sample, .cm-ap-sample *, .cm-ap-sw *, pre *, code *, kbd *, samp *, svg *,
+        [contenteditable], [contenteditable] *, .cm-editor, .cm-editor *, [class*="_candidateId"], [class*="_modelReasoningValueInput"])) {
+  font-family: var(--dsw-font-family);
+  font-weight: var(--cm-w-ui, 400);
+}
 @media (max-width: 880px) { .cm-width-dock .cm-width-slider { display: none; } }
 @media (prefers-reduced-motion: reduce) { .cm-ap-pop { animation: none; } .cm-ap-btn svg, .cm-ap-btn { transition: none; } }
 
