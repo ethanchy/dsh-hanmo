@@ -58,7 +58,7 @@ document.querySelector('[data-hanmo]').dataset.hanmo
 
 ## Collapse the composer
 
-Double-click blank space in the main conversation's bottom input card, including empty space after text or between toolbar controls. The editor, toolbar and stats fold into a **Show input** strip. Click it to resume editing with the draft and attachments intact. Double-clicking text, controls, the transcript or an embedded chat does not fold the composer. Expand it to reach the stop button while a response is running.
+Double-click blank space in the main conversation's bottom input card, including empty space after text or between toolbar controls. The editor, toolbar, statistics and task panel fold into a **Show input** strip. Tasks keep running. Click the strip to see current progress and resume editing with the draft and attachments intact. Double-clicking text, controls, the transcript or an embedded chat does not fold the composer. Expand it to reach the stop button while a response is running.
 
 ## Statistics bar
 

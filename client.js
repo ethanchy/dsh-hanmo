@@ -1159,7 +1159,7 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
     function beamDuration(w, h, r = 8) { return Math.max(2000, beamPath(w, h, r).total / BEAM_SPEED * 1000); }
 
     function attach(root) {
-      root.setAttribute(ATTR, '1.7.13-dev.6'); // plugin build, handy to confirm a reload took effect
+      root.setAttribute(ATTR, '1.7.13-dev.7'); // plugin build, handy to confirm a reload took effect
       const tracks = new Map(); // container -> { hl, row, s, v, at, raf, restore }
 
       function trackFor(box, kind) {
@@ -4397,16 +4397,17 @@ html body[data-ds-dark-theme]:not([data-hanmo-native]) {
 .cm-stats-toggle:hover, .cm-stats-toggle[aria-expanded="true"] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 .cm-stats-toggle:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
 .cm-stats-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
-/* Fold only the resident input card and its own readings. The native editor,
-   attachments, queue, task strip and any takeover remain mounted. */
+/* The card and its task panel stay mounted. The shared input dock also
+   contains goals and queued messages; never hide that whole slot. */
 .cm-composer-restore[hidden] { display: none; }
+[data-composer-seat]:has(.cm-composer-restore:not([hidden])) [data-slot="conversation.input.dock"] [data-testid="todo-panel"] { display: none; }
 [data-composer-seat] [data-composer-card]:has(.cm-composer-restore:not([hidden])) {
   width: min(112px, 100%); height: 26px; min-height: 0; padding: 0; gap: 0; border-radius: 14px;
   background: var(--cm-chip, var(--dsw-alias-bg-layer-1)); }
 [data-composer-seat] [data-composer-card]:has(.cm-composer-restore:not([hidden])) > :not([data-composer-overlay]),
 [data-composer-seat] [data-composer-card]:has(.cm-composer-restore:not([hidden])) + [data-composer-dock] { display: none; }
-[data-composer-overlay]:has(.cm-composer-restore:not([hidden])) { height: 100%; }
-.cm-composer-restore:not([hidden]) { position: absolute; inset: 0; width: 100%; height: 100%; display: inline-flex;
+[data-composer-overlay]:has(.cm-composer-restore:not([hidden])) { height: 100%; z-index: 1; }
+.cm-composer-restore:not([hidden]) { position: absolute; inset: 0; width: 100%; height: 100%; display: inline-flex; pointer-events: auto;
   align-items: center; justify-content: center; gap: 5px; padding: 0 8px; color: var(--dsw-alias-label-secondary);
   background: transparent; border-radius: 14px; border: 1px solid var(--dsw-alias-border-l2);
   font: var(--cm-w-ui, 400) 12px/1 var(--dsw-font-family); white-space: nowrap; cursor: pointer; }
@@ -4625,14 +4626,14 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
 
     const widthCopy = {
       zh: { width: '会话宽度', auto: '自动', fixed: '固定', slider: '正文宽度滑杆', px: '正文宽度（像素）',
-        restoreComposer: '展开输入框', composerHint: '双击输入框空白处收起，点击底部小条恢复',
+        restoreComposer: '展开输入框', composerHint: '双击输入框空白处可连同任务条一起收起，点击小条恢复',
         dock: '在统计栏显示宽度控件', reset: '重置宽度', switchAuto: '切回自动宽度', pin: '固定当前宽度',
         stats: '会话统计', position: '统计栏位置', below: '输入框下方', inside: '输入框内', icon: '仅图标',
         foldHint: '空间不足时自动收起，点击统计图标展开', iconHint: '点击模型选择器旁的统计图标展开',
         narrow: '窗口较窄，拉宽后可调整', saved: '已保存', limit: '当前上限', adaptive: '跟随原生宽度，可拖动两侧手柄',
         unknown: '当前无会话读数，显示上次固定值', restore: '使用上次固定宽度' },
       en: { width: 'Chat width', auto: 'Auto', fixed: 'Fixed', slider: 'Chat width slider', px: 'Chat width in pixels',
-        restoreComposer: 'Show input', composerHint: 'Double-click empty input space to fold. Click the strip to restore.',
+        restoreComposer: 'Show input', composerHint: 'Double-click blank input space to fold the input and tasks. Click the strip to restore.',
         dock: 'Show width in stats', reset: 'Reset width', switchAuto: 'Use automatic width', pin: 'Pin current width',
         stats: 'Session statistics', position: 'Statistics bar', below: 'Below', inside: 'Inside', icon: 'Icon only',
         foldHint: 'Folds when space is tight. Click the chart to expand.', iconHint: 'Click the chart next to the model selector.',
