@@ -1159,7 +1159,7 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
     function beamDuration(w, h, r = 8) { return Math.max(2000, beamPath(w, h, r).total / BEAM_SPEED * 1000); }
 
     function attach(root) {
-      root.setAttribute(ATTR, '1.7.13-dev.7'); // plugin build, handy to confirm a reload took effect
+      root.setAttribute(ATTR, '1.7.13-dev.8'); // plugin build, handy to confirm a reload took effect
       const tracks = new Map(); // container -> { hl, row, s, v, at, raf, restore }
 
       function trackFor(box, kind) {
@@ -1877,7 +1877,8 @@ body[data-cm-ui] ${F} [class*="_centerCol"] :is([class*="_headerActions"], [clas
       // The registered resolved variable is a <length>: percentages invalidate
       // it. The transcript and composer already fit themselves to narrow panes.
       const target = `html ${MAIN_CHAT}`;
-      return `${target}{--dsh-chat-content-width-resolved:${px}px;--dsh-chat-content-width:${px}px}`
+      // 0.4 resets the column width inside messages and gives bubbles their own cap.
+      return `${target}{--dsh-chat-content-width-resolved:${px}px;--dsh-chat-content-width:${px}px;--dsh-chat-bubble-max-width:calc(${px}px * 0.702)}`
         + `${target} > [data-width-handle]{display:none}`;
     }
     function widthStore() {
@@ -5219,6 +5220,42 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
       if (SIDEBAR_EXT.has(ext)) return 'sidebar';
       return 'text';
     }
+    // DSH 0.4 changed both the Cordis service key and the workspaceFiles wire
+    // format. Select once from the host release, never by retrying a failed read.
+    function usesFileLocations(ctx) {
+      const version = ctx.get?.('modules')?.manifest?.release?.version ?? window.__DSH_BOOT__?.release?.version;
+      if (version) return /^0\.4\./.test(version);
+      return !!ctx.get?.('remote:workspaceFiles');
+    }
+
+    const absoluteFilePath = (p) => typeof p === 'string' && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(p);
+    function resolveFilePath(cwd, path) {
+      if (!path || path.includes('\0')) return undefined;
+      if (absoluteFilePath(path)) return path;
+      if (!absoluteFilePath(cwd) || /^(?:~|[a-z]:|\\)/i.test(path)) return undefined;
+      const sep = cwd.includes('\\') && !cwd.startsWith('/') ? '\\' : '/';
+      return cwd.replace(/[/\\]+$/, '') + sep + path.replace(/^(?:\.[/\\])+/, '');
+    }
+    function fileReadTarget(file, locations) {
+      if (!locations) return file.hostId === undefined ? file.path : undefined;
+      if (!absoluteFilePath(file.path)) return undefined;
+      return file.hostId === undefined ? { path: file.path } : { path: file.path, hostId: file.hostId };
+    }
+    // 0.3 persisted relative tabs. Only resolve one against its own Session
+    // and host; never guess a local path from a remote working directory.
+    function resolveTab(file, location) {
+      if (!location || file.kind === 'review' || absoluteFilePath(file.path)) return file;
+      if (file.sessionId !== location.sessionId || file.hostId !== location.hostId) return undefined;
+      const path = resolveFilePath(location.cwd, file.path);
+      return path ? { ...file, path, address: fileAddressFor(file.sessionId, path, file.hostId) } : undefined;
+    }
+    async function readWorkspaceFile(file, method, options, signal) {
+      const service = fileTabs.services;
+      if (!service) throw new Error('文件服务不可用');
+      const target = fileReadTarget(file, service.locations);
+      if (!target) throw new Error('无法确定文件位置，请从文件树重新打开');
+      return service.files[method](file.sessionId, target, options, signal);
+    }
     // same grammar as DSH's dsh-util-workspace-path parseFileAddress (session scope only:
     // the workspaceFiles endpoint resolves paths through a session)
     function parseFileAddress(address) {
@@ -5227,7 +5264,11 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
         const end = address.search(/[?#]/);
         const [scope, id, ...segments] = address.slice(FILE_ADDRESS_PREFIX.length, end === -1 ? undefined : end).split('/');
         if (scope !== 'session' || !id || segments.length === 0) return undefined;
-        return { sessionId: decodeURIComponent(id), path: segments.map(decodeURIComponent).join('/') };
+        const host = address[end] === '?' && address.slice(end + 1).split('#', 1)[0].split('&').find((s) => s.startsWith('host='));
+        const hostId = host ? decodeURIComponent(host.slice(5)) : undefined;
+        if (hostId === '' || hostId?.includes('\0')) return undefined;
+        return { sessionId: decodeURIComponent(id), path: segments.map(decodeURIComponent).join('/'),
+          ...(hostId === undefined ? {} : { hostId }) };
       } catch { return undefined; }
     }
 
@@ -5252,7 +5293,14 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
     try {
       const saved = JSON.parse(localStorage.getItem(FILE_TABS_KEY) || 'null');
       if (saved && Array.isArray(saved.files) && saved.active && typeof saved.active === 'object') {
-        fileTabs.state = { files: saved.files.filter((f) => f && typeof f.address === 'string' && typeof f.sessionId === 'string'), active: saved.active };
+        // Re-parse the address: versions before 0.4 did not store hostId in a tab.
+        const files = saved.files.flatMap((f) => {
+          if (!f || typeof f.address !== 'string' || typeof f.sessionId !== 'string') return [];
+          if (f.kind === 'review') return [f];
+          const parsed = parseFileAddress(f.address);
+          return parsed?.sessionId === f.sessionId ? [{ ...f, ...parsed, hostId: parsed.hostId }] : [];
+        });
+        fileTabs.state = { files, active: saved.active };
       }
     } catch { /* unreadable: start empty */ }
 
@@ -5269,7 +5317,7 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
     function showFileInMain(file, address) {
       const { files, active } = fileTabs.get();
       const next = files.some((f) => f.address === address)
-        ? files : [...files, { address, sessionId: file.sessionId, path: file.path, name: baseName(file.path) }];
+        ? files : [...files, { address, sessionId: file.sessionId, path: file.path, hostId: file.hostId, name: baseName(file.path) }];
       fileTabs.set({ files: next, active: { ...active, [file.sessionId]: address } });
       clickViewTab([FILE_VIEW_LABEL]);
     }
@@ -5347,9 +5395,11 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
         return res.json().then((value) => ({ value }));
       });
     }
-    function fileAddressFor(sessionId, path) {
-      if (/^([a-zA-Z]:)?[\\/]/.test(path) || path.startsWith('~')) return undefined; // outside the working directory
-      return `${FILE_ADDRESS_PREFIX}session/${encodeURIComponent(sessionId)}/${path.split('/').map(encodeURIComponent).join('/')}`;
+    function fileAddressFor(sessionId, path, hostId) {
+      if (!path || path.startsWith('~')) return undefined;
+      const host = hostId ? `?host=${encodeURIComponent(hostId)}` : '';
+      const encode = (s) => encodeURIComponent(s).replace(/%3A/gi, ':');
+      return `${FILE_ADDRESS_PREFIX}session/${encode(sessionId)}/${path.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').split('/').map(encode).join('/')}${host}`;
     }
 
     const errText = (error) => (error && (error.message || error.code)) || '读取失败';
@@ -5637,6 +5687,7 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
     // text never travels JSON-escaped, which matters at tens of megabytes
     const EDIT_NOT_READY = '编辑服务未就绪：请重启 DSH 让插件的 Host 部分生效';
     function readForEdit(file, large, signal) {
+      if (file.hostId) return Promise.resolve({ ok: false, code: 'remote', message: '只能编辑本机工作目录内的文件' });
       const params = { sessionId: file.sessionId, path: file.path };
       if (large) params.large = '1';
       return fetch(hostUrl(EDIT_ROUTE, params), { credentials: 'same-origin', signal }).then((res) => {
@@ -5648,6 +5699,7 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
       });
     }
     function writeForEdit(file, text, version) {
+      if (file.hostId) return Promise.resolve({ ok: false, code: 'remote', message: '只能编辑本机工作目录内的文件' });
       return fetch(hostUrl(EDIT_ROUTE, { sessionId: file.sessionId, path: file.path, version }), {
         method: 'POST', credentials: 'same-origin',
         headers: { 'content-type': 'text/plain;charset=utf-8', 'x-dsh-edit': '1' }, body: text,
@@ -5811,7 +5863,9 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
       const [st, setSt] = React.useState({ text: '', lines: 0, eof: false, loading: true, error: null, absolutePath: undefined });
       const [reloadKey, setReloadKey] = React.useState(0);
       const md = isMarkdown(file.path);
-      const web = isHtml(file.path);
+      // Rich HTML assets are fetched through local-only routes. Remote HTML
+      // stays in DSH's own host-aware viewer, including after restoring tabs.
+      const web = isHtml(file.path) && !file.hostId;
       const modeKey = web ? HTML_MODE_KEY : MODE_KEY;
       const [webKey, setWebKey] = React.useState(0);
       // view mode: 'preview' (rendered Markdown / HTML) | 'source' | 'edit'
@@ -5832,20 +5886,18 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
       };
       const ctl = React.useRef(null);
       const load = React.useCallback((offset, prev) => {
-        const remote = fileTabs.services && fileTabs.services.files;
-        if (!remote) { setSt((s) => ({ ...s, loading: false, error: '文件服务不可用' })); return; }
         if (ctl.current) ctl.current.abort();
         const ac = new AbortController();
         ctl.current = ac;
         setSt((s) => ({ ...s, loading: true, error: null }));
-        remote.read(file.sessionId, file.path, { offset }, ac.signal).then((res) => {
+        readWorkspaceFile(file, 'read', { offset }, ac.signal).then((res) => {
           if (ac.signal.aborted) return;
           if (!res.ok) { setSt((s) => ({ ...s, loading: false, error: errText(res.error) })); return; }
           const v = res.value;
           const text = prev.lines > 0 && v.lines > 0 ? `${prev.text}\n${v.text}` : (prev.lines > 0 ? prev.text : v.text);
           setSt({ text, lines: prev.lines + v.lines, eof: v.eof, loading: false, error: null, absolutePath: v.absolutePath });
         }, (e) => { if (!ac.signal.aborted) setSt((s) => ({ ...s, loading: false, error: errText(e) })); });
-      }, [file.sessionId, file.path]);
+      }, [file.sessionId, file.path, file.hostId]);
       React.useEffect(() => {
         load(1, { text: '', lines: 0 });
         return () => { if (ctl.current) ctl.current.abort(); };
@@ -5853,7 +5905,7 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
 
       // Markdown preview, the same primitive DSH's sidebar document preview uses
       const split = React.useMemo(() => (md ? splitFrontmatter(st.text) : undefined), [md, st.text]);
-      const pathImages = React.useMemo(() => ({ resolve: (dest) => markdownImageUrl(st.absolutePath, dest) }), [st.absolutePath]);
+      const pathImages = React.useMemo(() => ({ resolve: (dest) => file.hostId ? undefined : markdownImageUrl(st.absolutePath, dest) }), [file.hostId, st.absolutePath]);
       const canRender = (md && primitives && primitives.MarkdownText) || web;
       // an HTML preview needs the whole document: keep reading pages until done
       React.useEffect(() => {
@@ -5863,7 +5915,7 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
       const toolbar = h('div', { className: 'mf-mode', role: 'toolbar', 'aria-label': '查看方式' },
         canRender ? h('button', { type: 'button', className: 'mf-seg', 'aria-pressed': String(mode === 'preview'), onClick: () => setMode('preview'), disabled: mode === 'edit' && fileTabs.dirty.has(file.address) }, '预览') : null,
         canRender ? h('button', { type: 'button', className: 'mf-seg', 'aria-pressed': String(mode === 'source'), onClick: () => setMode('source'), disabled: mode === 'edit' && fileTabs.dirty.has(file.address) }, '源码') : null,
-        h('button', { type: 'button', className: 'mf-seg mf-seg-edit', 'aria-pressed': String(mode === 'edit'), onClick: () => setMode('edit'), disabled: mode === 'edit' }, '编辑'),
+        !file.hostId && h('button', { type: 'button', className: 'mf-seg mf-seg-edit', 'aria-pressed': String(mode === 'edit'), onClick: () => setMode('edit'), disabled: mode === 'edit' }, '编辑'),
         web && mode === 'preview' ? h('button', { type: 'button', className: 'mf-seg', title: '重新读取文件并刷新页面', onClick: () => { setWebKey((k) => k + 1); setReloadKey((k) => k + 1); } }, '刷新') : null);
 
       if (mode === 'edit') {
@@ -6136,11 +6188,9 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
     function ImageBody({ file }) {
       const [st, setSt] = React.useState({ url: null, error: null });
       React.useEffect(() => {
-        const remote = fileTabs.services && fileTabs.services.files;
-        if (!remote) { setSt({ url: null, error: '文件服务不可用' }); return undefined; }
         const ac = new AbortController();
         let url = null;
-        remote.readBytes(file.sessionId, file.path, {}, ac.signal).then((res) => {
+        readWorkspaceFile(file, 'readBytes', {}, ac.signal).then((res) => {
           if (ac.signal.aborted) return;
           if (!res.ok) { setSt({ url: null, error: errText(res.error) }); return; }
           const ext = extOf(file.path);
@@ -6148,7 +6198,7 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
           setSt({ url, error: null });
         }, (e) => { if (!ac.signal.aborted) setSt({ url: null, error: errText(e) }); });
         return () => { ac.abort(); if (url) URL.revokeObjectURL(url); };
-      }, [file.sessionId, file.path]);
+      }, [file.sessionId, file.path, file.hostId]);
       if (st.error) {
         return h('div', { className: 'mf-empty' },
           h('p', null, `无法在主面板预览：${st.error}`),
@@ -6430,7 +6480,7 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
       return h(React.Fragment, null, control, msg ? h('span', { className: 'mf-open-msg', role: 'status' }, msg) : null);
     }
 
-    function ReviewBody({ file }) {
+    function ReviewBody({ file, location }) {
       const [st, setSt] = React.useState({ loading: true });
       const [prefs, setPrefs] = useReviewPrefs();
       React.useEffect(() => {
@@ -6453,7 +6503,12 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
         const s = fileTabs.get();
         fileTabs.set({ ...s, files: s.files.map((f) => (f.address === file.address ? { ...f, index: i } : f)) });
       };
-      const openAddr = fileAddressFor(file.sessionId, cur.path);
+      // The session may have moved since the change. Use the turn's directory,
+      // not the current directory, when the new summary provides it.
+      // Summaries don't record the turn's execution host. As in the native
+      // review tab, don't open a historical path on today's remote machine.
+      const path = location ? resolveFilePath(st.summary.cwd || location.cwd, cur.path) : cur.path;
+      const openAddr = !location?.hostId && fileAddressFor(file.sessionId, path);
       const counts = (f) => (f.binary ? '二进制' : f.oversized ? '过大' : null);
       return h('div', { className: 'mf-scroll' },
         h('div', { className: 'mf-rv-top' },
@@ -6473,20 +6528,38 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
               h(Tool, { tool: 'wrap', label: prefs.wrap ? '取消自动换行' : '自动换行', pressed: prefs.wrap, onClick: () => setPrefs({ wrap: !prefs.wrap }) },
                 prefs.wrap ? swapIcon('nowrap', icon('IconNowrapFillRegular', '↤')) : swapIcon('wrap', icon('IconWrapFillRegular', '↵'))),
               openAddr && fileKind(cur.path) !== 'sidebar'
-                ? h(Tool, { tool: 'open-file', label: '在文件预览中打开整个文件', onClick: () => showFileInMain({ sessionId: file.sessionId, path: cur.path }, openAddr) },
+                ? h(Tool, { tool: 'open-file', label: '在文件预览中打开整个文件', onClick: () => showFileInMain({ sessionId: file.sessionId, path }, openAddr) },
                   icon('IconInspectOutlineRegular', '⌕'))
                 : null,
-              h(OpenWith, { key: `${file.seq}:${index}`, rev: file, index }),
+              !location?.hostId && h(OpenWith, { key: `${file.seq}:${index}`, rev: file, index }),
               h(Tool, { tool: 'sidebar', label: '在侧边栏中打开改动', onClick: toSidebar }, icon('IconBrowseOutlineRegular', '⇱'))))),
         h(ReviewDiff, { key: `${file.seq}:${index}`, rev: file, index, split: prefs.split, wrap: prefs.wrap }));
     }
 
+    // Subscribe only on the 0.4 view: the host projection is not available
+    // on older builds. Keep FileTabView's hook order stable on both versions.
+    function LocatedFileTabView(props) {
+      const initial = props.useSession((s) => s.cwd);
+      const directory = props.useProjection('workingDirectory');
+      const host = props.useProjection('workingDirectoryHost');
+      const cwd = host?.cwd ?? (typeof directory === 'string' ? directory : initial);
+      return h(FileTabView, { ...props, location: { sessionId: props.sessionId, cwd, hostId: host?.id } });
+    }
     function FileTabView(props) {
       const state = React.useSyncExternalStore(fileTabs.subscribe, fileTabs.get);
       const sid = props.sessionId;
       const files = state.files.filter((f) => sid === undefined || f.sessionId === sid);
       const activeAddr = sid !== undefined ? state.active[sid] : undefined;
       const current = files.find((f) => f.address === activeAddr) || files[files.length - 1];
+      const target = current && resolveTab(current, props.location);
+      // Pin an old relative tab before editing. Drafts and close/dirty guards
+      // must all use the same address even if the working directory changes.
+      React.useLayoutEffect(() => {
+        if (!target || target.address === current.address || fileTabs.get() !== state) return;
+        const exists = state.files.some((f) => f.address === target.address);
+        fileTabs.set({ files: state.files.flatMap((f) => f !== current ? [f] : exists ? [] : [target]),
+          active: { ...state.active, [current.sessionId]: target.address } });
+      }, [current, state, target]);
       React.useEffect(() => {
         // another view may address a file to this tab: focus = file address
         const req = props.viewRequest;
@@ -6501,7 +6574,7 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
         if (dockRef.ro) { dockRef.ro.disconnect(); dockRef.ro = null; }
         if (!root) return;
         const scroll = root.closest('[data-conversation-scroll]');
-        const seat = scroll && [...scroll.children].find((el) => /_composerSeat/.test(el.className));
+        const seat = scroll && [...scroll.children].find((el) => el.hasAttribute('data-composer-seat') || /_composerSeat/.test(el.className));
         if (!seat || typeof ResizeObserver === 'undefined') return;
         const sync = () => root.style.setProperty('--mf-dock', `${Math.ceil(seat.getBoundingClientRect().height)}px`);
         dockRef.ro = new ResizeObserver(sync);
@@ -6509,7 +6582,8 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
         sync();
       }, []);
       const backToChat = () => {
-        if (typeof props.openView === 'function') { try { props.openView('chat'); return; } catch { /* fall through */ } }
+        // On 0.4 openView routes typed focus requests only, not tab changes.
+        if (!props.location && typeof props.openView === 'function') { try { props.openView('chat'); return; } catch { /* fall through */ } }
         clickViewTab(CHAT_TAB_LABELS);
       };
       // nothing open (e.g. the files were closed elsewhere): don't strand the
@@ -6519,14 +6593,15 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
         const t = setTimeout(backToChat, 0);
         return () => clearTimeout(t);
       }, [!!current]);
+      const rootClass = props.location ? 'mf-root mf-sticky' : 'mf-root';
       if (!current) {
-        return h('div', { className: 'mf-root' },
+        return h('div', { className: rootClass },
           h('div', { className: 'mf-empty' },
             h('p', null, '在文件树或消息里点击文件，内容会在这里打开。'),
             h('button', { type: 'button', className: 'mf-btn', onClick: backToChat }, '返回对话')));
       }
       const select = (f) => fileTabs.set({ ...fileTabs.get(), active: { ...fileTabs.get().active, [f.sessionId]: f.address } });
-      return h('div', { className: 'mf-root', ref: dockRef },
+      return h('div', { className: rootClass, ref: props.location ? undefined : dockRef },
         h('div', { className: 'mf-bar' },
           h('div', { className: 'mf-tabs', role: 'tablist', 'aria-label': '已打开的文件' },
             files.map((f) => h('div', {
@@ -6538,16 +6613,15 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
               fileTabs.dirty.has(f.address) ? h('span', { className: 'mf-dot', title: '有未保存的修改', 'aria-label': '未保存' }) : null,
               h('button', { type: 'button', className: 'mf-x', 'aria-label': `关闭 ${f.name}`, onClick: () => closeFileTab(f.sessionId, f.address) }, '×')))),
           h(PathCrumbs, { path: current.path }),
-          current.kind === 'review' ? null
-            : h('button', { type: 'button', className: 'mf-btn mf-btn-ghost', title: '用 DSH 自带的侧边栏预览打开', onClick: () => sendToSidebar(current.address) },
+          current.kind === 'review' || !target ? null
+            : h('button', { type: 'button', className: 'mf-btn mf-btn-ghost', title: '用 DSH 自带的侧边栏预览打开', onClick: () => sendToSidebar(target.address) },
               h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
                 h('rect', { x: 2.25, y: 2.75, width: 11.5, height: 10.5, rx: 2 }), h('path', { d: 'M10 2.75v10.5' })),
               h('span', null, '在侧边栏打开'))),
-        current.kind === 'review'
-          ? h(ReviewBody, { key: current.address, file: current })
-          : fileKind(current.path) === 'image'
-          ? h(ImageBody, { key: current.address, file: current })
-          : h(TextBody, { key: current.address, file: current }));
+        !target ? h('div', { className: 'mf-empty' }, '无法确定文件位置，请从文件树重新打开')
+          : current.kind === 'review' ? h(ReviewBody, { key: current.address, file: current, location: props.location })
+          : fileKind(target.path) === 'image' ? h(ImageBody, { key: target.address, file: target })
+          : h(TextBody, { key: target.address, file: target }));
     }
 
     const FILE_TAB_CSS = `
@@ -6558,15 +6632,14 @@ body:not([data-hanmo-native]) :is(.cm-ap-pop, .cm-ap-row, .cm-width-dock, [data-
   background:color-mix(in srgb,var(--dsw-alias-bg-base,#fff) 84%,transparent);
   -webkit-backdrop-filter:blur(14px) saturate(1.3);backdrop-filter:blur(14px) saturate(1.3);
   box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--mf-ink) 9%,transparent),0 6px 14px -12px color-mix(in srgb,var(--mf-ink) 30%,transparent)}
-/* pin the view to the visible height so only the file body scrolls (same
-   trick DSH applies to its own composer-overlay layout); the sticky bar above
-   is the fallback if the host markup differs */
-[data-conversation-scroll]:has(.mf-root)>[data-slot="conversation.session"]>[class*="_viewArea"]{flex:1 1 0!important;min-height:0!important;overflow:hidden}
-[data-conversation-scroll]:has(.mf-root) div:has(.mf-root){flex:1 1 0!important;min-height:0!important;display:flex;flex-direction:column;overflow:hidden}
-/* let the file body run to the bottom of the page under the composer, the way
-   DSH lays out its composer-overlay mode; .mf-scroll pads by --mf-dock */
-[data-conversation-scroll]:has(.mf-root){position:relative}
-[data-conversation-scroll]:has(.mf-root)>[class*="_composerSeat"]{position:absolute;left:0;right:var(--dsh-scrollbar-width,0px);bottom:0;z-index:8}
+/* 0.4 publishes the seat's live height. Keep its native sticky positioning,
+   including when the composer folds, and let only the inner file body scroll. */
+.mf-root.mf-sticky{--mf-dock:var(--dsh-composer-height,152px);z-index:1;flex:1 1 0;min-height:0;overflow:hidden;margin-block:1px calc(-1 * var(--mf-dock))}
+/* Older hosts use a measured overlay instead. */
+[data-conversation-scroll]:has(.mf-root:not(.mf-sticky))>[data-slot="conversation.session"]>[class*="_viewArea"]{flex:1 1 0!important;min-height:0!important;overflow:hidden}
+[data-conversation-scroll]:has(.mf-root:not(.mf-sticky)) div:has(.mf-root){flex:1 1 0!important;min-height:0!important;display:flex;flex-direction:column;overflow:hidden}
+[data-conversation-scroll]:has(.mf-root:not(.mf-sticky)){position:relative}
+[data-conversation-scroll]:has(.mf-root:not(.mf-sticky))>[class*="_composerSeat"]{position:absolute;left:0;right:var(--dsh-scrollbar-width,0px);bottom:0;z-index:8}
 .mf-scroll{padding-bottom:var(--mf-dock,0px)}
 .mf-web{flex:1;min-height:0;display:flex;padding-bottom:var(--mf-dock,0px)}
 .mf-web-frame{flex:1;width:100%;min-height:0;border:0;background:#fff;color-scheme:light}
@@ -6817,6 +6890,7 @@ body:not([data-hanmo-native]) :is([data-composer-stat],[data-composer-dock] [cla
         // is closed there and shown in this tab instead. Content comes from the
         // `remote.workspaceFiles` Host endpoint the built-in preview also reads.
         // PDF / Office and other rich formats stay in the sidebar.
+        const locations = usesFileLocations(ctx);
         ctx.effect(() => {
           const css = document.createElement('style');
           css.dataset.plugin = 'dsh-hanmo:file-tab';
@@ -6827,10 +6901,10 @@ body:not([data-hanmo-native]) :is([data-composer-stat],[data-composer-dock] [cla
         ctx.slots.inject('conversation.view', () => ctx.slots.register({
           name: 'conversation.view', id: FILE_VIEW_ID, order: 15,
           label: () => FILE_VIEW_LABEL,
-        }, FileTabView));
-        ctx.inject(['remote', 'remote.workspaceFiles', 'sidebarRight'], (sub) => {
+        }, locations ? LocatedFileTabView : FileTabView));
+        ctx.inject(['remote', locations ? 'remote:workspaceFiles' : 'remote.workspaceFiles', 'sidebarRight'], (sub) => {
           const sr = sub.sidebarRight;
-          fileTabs.services = { files: sub.remote.workspaceFiles, sidebar: sr };
+          fileTabs.services = { files: sub.remote.workspaceFiles, sidebar: sr, locations };
           // Stop a review open before it reaches the right column. With a
           // review tab already there DSH would reveal it and re-navigate it
           // to the clicked file, so undoing it afterwards cannot keep the
@@ -6976,7 +7050,8 @@ body[data-cm-link-view] [data-sidebar-right-session][data-sidebar-right-open] [d
                 if (!wasExpanded) { try { if (sr.isExpanded()) sr.toggleExpanded(); } catch { /* ignore */ } }
                 showReviewInMain(rev, address, Date.now() - reviewClick.at < 3000 ? reviewClick.index : 0);
                 try { exp = sr.isExpanded(); } catch { /* ignore */ }
-              } else if (file && !fileTabs.bypass.delete(address) && fileKind(file.path) !== 'sidebar') {
+              } else if (file && !fileTabs.bypass.delete(address) && fileKind(file.path) !== 'sidebar'
+                  && !(file.hostId && (!locations || isHtml(file.path)))) {
                 try { sr.close(tab.id); } catch { /* already gone */ }
                 seen.delete(tab.id); // a reopen may reuse the id
                 if (!wasExpanded) { try { if (sr.isExpanded()) sr.toggleExpanded(); } catch { /* ignore */ } }

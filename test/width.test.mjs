@@ -39,6 +39,7 @@ test('automatic width and narrow legacy targets survive; untrusted storage never
   api.values.set('hanmo:conversation-width', JSON.stringify({ px: '900px}body{display:none' }));
   const css = api.widthCss(api.readWidth());
   assert.match(css, /--dsh-chat-content-width-resolved:1000px;--dsh-chat-content-width:1000px/);
+  assert.match(css, /--dsh-chat-bubble-max-width:calc\(1000px \* 0\.702\)/);
   assert.match(css, /:not\(\[data-sidebar-chat\] \*\)/);
   assert.match(css, /:not\(\[data-conversation-variant="embedded"\]\)/);
   assert.match(css, /> \[data-width-handle\]\{display:none\}/);

@@ -31,6 +31,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 import { scanFonts } from './font-catalog.js';
 
 const ROUTE = '/api/hanmo.edit';
@@ -50,7 +51,20 @@ function usesCrlf(sample) {
   return crlf > 0 && crlf >= lf;
 }
 
-async function workspaceRootOf(ctx, sessionId) {
+// Use the same session scope as the native preview. Remote read access must
+// never turn into permission to write a same-named file on this computer.
+async function localEditRoots(ctx, sessionId, signal) {
+  const files = ctx.get('workspaceFiles');
+  if (!files) return [];
+  if (typeof files.scopeOf === 'function') {
+    const scope = await files.scopeOf(sessionId, signal);
+    if (!scope) return undefined;
+    if ('roots' in scope) {
+      return scope.roots.filter((r) => r.host.kind === 'local' && isAbsolute(r.rootDir)).map((r) => r.rootDir);
+    }
+    return scope.workspaceRoot ? [scope.workspaceRoot] : []; // 0.3
+  }
+  // Early 0.2 builds have workspaceFiles but no scopeOf method.
   const live = ctx.sessions.get(sessionId);
   let header = live && live.header;
   if (!header) {
@@ -58,7 +72,7 @@ async function workspaceRootOf(ctx, sessionId) {
     const stored = persistence ? await persistence.stat(sessionId).catch(() => undefined) : undefined;
     header = stored && stored.header;
   }
-  return header ? header.cwd || ctx.sandboxPolicy.workspaceRoot : undefined;
+  return header ? [header.cwd || ctx.sandboxPolicy.workspaceRoot] : undefined;
 }
 
 /** The addressed workspace file, or the refusal to answer with. */
@@ -67,16 +81,20 @@ async function locate(ctx, request) {
   const sessionId = query.get('sessionId');
   const path = query.get('path');
   if (!sessionId || !path || path.includes('\0')) return fail(400, 'bad-request', 'sessionId and path are required');
-  const workspaceRoot = await workspaceRootOf(ctx, sessionId);
-  if (!workspaceRoot) return fail(404, 'session-not-found', '找不到这个会话');
   const { fs } = ctx;
   const signal = request.signal;
+  if (query.has('host') || query.has('hostId')) return fail(403, 'remote', '只能编辑本机工作目录内的文件');
+  const roots = await localEditRoots(ctx, sessionId, signal);
+  if (!roots) return fail(404, 'session-not-found', '找不到这个会话');
+  if (!roots.length) return fail(403, 'no-local-root', '此会话没有可编辑的本机工作目录');
+  if (roots.length > 1 && !isAbsolute(path)) return fail(409, 'ambiguous', '请从文件树重新打开文件以确定工作目录');
+  const workspaceRoot = roots[0];
+  const target = await fs.resolve(path, { cwd: workspaceRoot, signal });
+  const allowed = await Promise.all(roots.map((dir) => fs.resolve(dir, { signal })));
+  if (!allowed.some((root) => fs.contains(root, target))) return fail(403, 'outside-workspace', '只能编辑工作目录内的文件');
   const entry = await fs.lstat(path, { cwd: workspaceRoot }, signal);
   if (!entry) return fail(404, 'not-found', '文件不存在');
   if (entry.type !== 'file') return fail(422, 'not-regular-file', '只能编辑普通文件（不支持目录或符号链接）');
-  const root = await fs.resolve(workspaceRoot, { signal });
-  const target = await fs.resolve(path, { cwd: workspaceRoot, signal });
-  if (!fs.contains(root, target)) return fail(403, 'outside-workspace', '只能编辑工作目录内的文件');
   const info = await fs.stat(target, signal);
   if (!info || info.type !== 'file') return fail(422, 'not-regular-file', '只能编辑普通文件');
   if (info.size > HARD_BYTES) return fail(413, 'too-large', `文件超过 ${mb(HARD_BYTES)}，不支持在面板里编辑`, { size: info.size });
